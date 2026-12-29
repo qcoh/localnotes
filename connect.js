@@ -1,133 +1,55 @@
-const compactVersion = 1
-const hexBytes = text => text.match(/../g).map(pair => parseInt(pair, 16))
-const hexString = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
-
-function packDescription(sdp) {
-  const lines = sdp.trim().split(/\r?\n/)
-  const field = name => lines.find(line => line.startsWith(name))?.slice(name.length)
-  const media = lines.filter(line => line.startsWith('m='))
-  const mid = field('a=mid:')
-  const role = ['actpass', 'active', 'passive'].indexOf(field('a=setup:'))
-  const fingerprint = field('a=fingerprint:sha-256 ')
-  const port = Number(field('a=sctp-port:'))
-  const maximum = Number(field('a=max-message-size:') ?? 65536)
-  if (media.length !== 1 || !/^m=application \d+ UDP\/DTLS\/SCTP webrtc-datachannel$/.test(media[0]) ||
-      role < 0 || !/^(?:[\da-f]{2}:){31}[\da-f]{2}$/i.test(fingerprint) ||
-      !Number.isInteger(port) || port < 1 || port > 65535 || !Number.isInteger(maximum) || maximum < 0 || maximum > 0xffffffff ||
-      field('a=group:') !== `BUNDLE ${mid}` || lines.includes('a=ice-lite')) return null
-  const bytes = [compactVersion, role, port >> 8, port, maximum >>> 24, maximum >>> 16, maximum >>> 8, maximum]
-  bytes.push(...hexBytes(fingerprint.replaceAll(':', '')))
-  for (const text of [mid, field('a=ice-ufrag:'), field('a=ice-pwd:')]) {
-    if (!text || !/^[\w+/-]{1,255}$/.test(text)) return null
-    bytes.push(text.length, ...new TextEncoder().encode(text))
+async function publish(pc, description, signal, transmit) {
+  await pc.setLocalDescription(description)
+  signal.throwIfAborted()
+  if (pc.iceGatheringState !== 'complete') {
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => finish(new Error('Local network discovery timed out.')), 20000)
+      function finish(error) {
+        clearTimeout(timeout)
+        pc.removeEventListener('icegatheringstatechange', check)
+        signal.removeEventListener('abort', abort)
+        if (error) reject(error)
+        else resolve()
+      }
+      function abort() { finish(signal.reason) }
+      function check() {
+        if (pc.iceGatheringState === 'complete') finish()
+      }
+      signal.addEventListener('abort', abort, {once:true})
+      pc.addEventListener('icegatheringstatechange', check)
+      check()
+    })
   }
-  const addresses = []
-  for (const line of lines.filter(line => line.startsWith('a=candidate:'))) {
-    const [, component, protocol, priority, host, candidatePort, typ, kind] = line.split(' ')
-    const transport = protocol?.toLowerCase() === 'udp' ? 0 : ['tcp', 'TCP'].includes(protocol) ? ['','active','passive','so'].indexOf(line.match(/ tcptype (\w+)/)?.[1]) : -1
-    if (component !== '1' || transport < 0 || typ !== 'typ' || kind !== 'host' || !/^\d{1,10}$/.test(priority) || +priority > 0xffffffff ||
-        !/^\d{1,5}$/.test(candidatePort) || +candidatePort > 65535 || !/^[\w.:-]{1,255}$/.test(host)) return null
-    bytes.push(transport, priority >>> 24, priority >>> 16, priority >>> 8, +priority, candidatePort >> 8, +candidatePort)
-    const ref = addresses.indexOf(host)
-    if (ref >= 0) bytes.push(0, ref)
-    else {
-      addresses.push(host)
-      if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) && host.split('.').every(n => +n <= 255)) bytes.push(1, ...host.split('.').map(Number))
-      else if (/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\.local$/i.test(host)) bytes.push(2, ...hexBytes(host.slice(0, 36).replaceAll('-', '')))
-      else bytes.push(3, host.length, ...new TextEncoder().encode(host))
-    }
-  }
-  return addresses.length && addresses.length <= 255 ? Uint8Array.from(bytes) : null
+  signal.throwIfAborted()
+  if (!pc.localDescription.sdp.includes(' typ host')) throw new Error('WebRTC found no local address. Check VPN, proxy and WebRTC privacy settings.')
+  await transmit(pc.localDescription)
 }
 
-function unpackDescription(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
-  let offset = 1
-  const invalid = new Error('Invalid compact connection request.')
-  function read(size) {
-    const start = offset
-    offset += size
-    if (offset > bytes.length) throw invalid
-    return bytes.subarray(start, offset)
-  }
-  const byte = () => read(1)[0]
-  function number(size) {
-    const start = offset
-    read(size)
-    return size === 2 ? view.getUint16(start) : view.getUint32(start)
-  }
-  function text(pattern) {
-    const result = String.fromCharCode(...read(byte()))
-    if (!pattern.test(result)) throw invalid
-    return result
-  }
-  const role = ['actpass','active','passive'][byte()]
-  const port = number(2), maximum = number(4)
-  const fingerprint = hexString(read(32)).toUpperCase().match(/../g).join(':')
-  const token = /^[\w+/-]+$/
-  const mid = text(token), user = text(token), password = text(token)
-  if (!role || !port || user.length < 4 || password.length < 22) throw invalid
-  const lines = ['v=0', 'o=- 1 1 IN IP4 0.0.0.0', 's=-', 't=0 0', `a=group:BUNDLE ${mid}`,
-    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', `a=mid:${mid}`,
-    `a=ice-ufrag:${user}`, `a=ice-pwd:${password}`, `a=fingerprint:sha-256 ${fingerprint}`,
-    `a=setup:${role}`, `a=sctp-port:${port}`, `a=max-message-size:${maximum}`]
-  const addresses = []
-  let foundation = 0
-  while (offset < bytes.length) {
-    const transport = byte(), priority = number(4), candidatePort = number(2), format = byte()
-    let host
-    if (format === 0) host = addresses[byte()]
-    else if (format === 1) host = read(4).join('.')
-    else if (format === 2) host = hexString(read(16)).replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, '$1-$2-$3-$4-$5.local')
-    else if (format === 3) host = text(/^[\w.:-]+$/)
-    if (!host || !candidatePort || transport > 3 || ++foundation > 128) throw invalid
-    if (format) addresses.push(host)
-    const suffix = transport ? ` tcptype ${['','active','passive','so'][transport]}` : ''
-    lines.push(`a=candidate:${foundation} 1 ${transport ? 'tcp' : 'udp'} ${priority} ${host} ${candidatePort} typ host${suffix}`)
-  }
-  if (!foundation) throw invalid
-  return [...lines, 'a=end-of-candidates', ''].join('\r\n')
-}
-
-async function signalBytes(pc, candidates) {
-  await new Promise(resolve => {
-    const timer = setTimeout(resolve, 12000)
-    pc.onicegatheringstatechange = () => {
-      if (pc.iceGatheringState === 'complete') { clearTimeout(timer); resolve() }
-    }
-    pc.onicegatheringstatechange()
-  })
-  let sdp = pc.localDescription.sdp
-  if (!sdp.includes(' typ host') && candidates.size) {
-    sdp = sdp.replace(/^a=end-of-candidates\r?\n/gm, '').trimEnd() + '\r\n'
-    for (const candidate of candidates) sdp += `a=${candidate}\r\n`
-  }
-  if (!sdp.includes(' typ host')) {
-    if (pc.iceGatheringState !== 'complete') throw new Error('Local network discovery timed out. Check your network connection and retry.')
-    throw new Error('WebRTC found no local address. Check VPN, proxy and WebRTC privacy settings. No relay is configured.')
-  }
-  const compact = packDescription(sdp)
-  if (compact && compact.length <= 2048) return compact
-  const stream = new Blob([sdp]).stream().pipeThrough(new CompressionStream('deflate'))
+async function signalBytes(description) {
+  const stream = new Blob([JSON.stringify(description)]).stream().pipeThrough(new CompressionStream('deflate'))
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
-async function remoteSignal(bytes, type) {
-  if (bytes[0] === compactVersion) return {type, sdp:unpackDescription(bytes)}
+async function remoteSignal(bytes, expectedType) {
   const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate')).getReader()
-  const decoder = new TextDecoder('utf-8', {fatal:true})
-  let sdp = ''
+  const buffer = new Uint8Array(16384)
+  let length = 0
   while (true) {
     const {value, done} = await reader.read()
     if (done) break
-    if (sdp.length + value.length > 16384) { reader.cancel(); throw new Error('Signal too large.') }
-    sdp += decoder.decode(value)
+    if (length + value.length > buffer.length) { reader.cancel(); throw new Error('Signal too large.') }
+    buffer.set(value, length)
+    length += value.length
   }
-  const lines = sdp.split(/\r?\n/)
+  const description = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(buffer.subarray(0, length)))
+  const invalid = new Error('Invalid connection request.')
+  if (description?.type !== expectedType || typeof description.sdp !== 'string') throw invalid
+  const lines = description.sdp.split(/\r?\n/)
   const media = lines.filter(line => line.startsWith('m='))
-  if (media.length !== 1 || !media[0].startsWith('m=application ') || !sdp.includes('webrtc-datachannel') ||
-      lines.some(line => line.startsWith('a=candidate:') && !/ typ host(?: |$)/.test(line))) throw new Error('Invalid connection request.')
-  return {type, sdp}
+  const candidates = lines.filter(line => line.startsWith('a=candidate:'))
+  if (media.length !== 1 || !media[0].startsWith('m=application ') || !media[0].includes('webrtc-datachannel') ||
+      !candidates.length || candidates.some(line => !/ typ host(?: |$)/.test(line))) throw invalid
+  return description
 }
 
 function candidateSummary(description) {
@@ -143,19 +65,22 @@ function candidateSummary(description) {
   return Array.from(counts, ([name, count]) => `${count} ${name}`).join(', ') || 'none'
 }
 
-async function negotiate(pc, description, sendReply) {
-  if (description.type === 'answer') return pc.setRemoteDescription(description)
-  const lines = description.sdp.split(/\r?\n/)
-  const candidates = lines.filter(line => line.startsWith('a=candidate:'))
-  if (!candidates.length) throw new Error('The peer supplied no network addresses.')
-  const sdp = lines.filter(line => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates').join('\r\n')
-  await pc.setRemoteDescription({type: description.type, sdp})
-  await pc.setLocalDescription(await pc.createAnswer())
-  await sendReply()
-  for (const line of candidates) {
-    await pc.addIceCandidate({candidate:line.slice(2), sdpMLineIndex:0})
+function iceSummary(stats) {
+  const pairs = []
+  stats.forEach(report => {
+    if (report.type === 'candidate-pair') pairs.push(report)
+  })
+  if (!pairs.length) return 'No candidate pairs reported'
+  function total(field) {
+    if (pairs.some(pair => !Number.isFinite(pair[field]))) return '–'
+    return pairs.reduce((sum, pair) => sum + pair[field], 0)
   }
-  await pc.addIceCandidate({candidate:'', sdpMLineIndex:0})
+  return `Pairs: ${pairs.length} · Checks sent: ${total('requestsSent')} · Received: ${total('requestsReceived')} · Replies received: ${total('responsesReceived')}`
+}
+
+async function negotiate(pc, description, signal, transmit) {
+  await pc.setRemoteDescription(description)
+  if (description.type === 'offer') await publish(pc, await pc.createAnswer(), signal, transmit)
 }
 
 async function connectNearby(session, inputURL) {
@@ -171,31 +96,48 @@ async function connectNearby(session, inputURL) {
   signal.throwIfAborted()
   const pc = new RTCPeerConnection({iceServers:[]})
   signal.addEventListener('abort', () => pc.close(), {once:true})
-  const candidates = new Set()
-  pc.onicecandidate = ({candidate}) => {
-    if (candidate?.type === 'host') candidates.add(candidate.candidate)
-  }
   const quiet = $('quiet')
   const send = $('call')
   let caller = false, channel, busy = false, deadline
   const network = $('network')
-  let remote
+  let remote, poll, failing = false, lastChecks = ''
+  async function sampleChecks() {
+    try {
+      const summary = iceSummary(await pc.getStats())
+      if (signal.aborted) return
+      if (!lastChecks || summary.startsWith('Pairs:')) lastChecks = summary
+      $('checks').textContent = lastChecks
+    } catch {
+      if (!signal.aborted && !lastChecks) $('checks').textContent = 'ICE statistics unavailable'
+    }
+  }
+  function stopChecks() {
+    clearInterval(poll)
+    clearTimeout(deadline)
+  }
+  async function networkFailure(message) {
+    if (failing || signal.aborted) return
+    failing = true
+    stopChecks()
+    await Promise.race([sampleChecks(), new Promise(resolve => setTimeout(resolve, 500))])
+    fail(new Error(message))
+  }
   function updateNetwork() {
     if (signal.aborted) return
     const dtls = pc.sctp?.transport?.state || 'pending'
     network.textContent = `ICE: ${pc.iceConnectionState} · DTLS: ${dtls} · Channel: ${channel?.readyState || 'pending'} · Local: ${candidateSummary(pc.localDescription)} · Peer: ${candidateSummary(remote)}`
-    if (pc.iceConnectionState === 'failed') fail(new Error('No direct network path. Check local network permissions, Wi-Fi isolation and firewalls.'))
-    else if (pc.connectionState === 'failed') fail(new Error('WebRTC transport failed. Check the connection stages below.'))
+    if (pc.iceConnectionState === 'failed') networkFailure('ICE failed. No direct network path was established.')
+    else if (pc.connectionState === 'failed') networkFailure('WebRTC transport failed. Check the connection stages below.')
   }
-  signal.addEventListener('abort', () => clearTimeout(deadline), {once:true})
+  signal.addEventListener('abort', stopChecks, {once:true})
   function attach(data) {
     if (channel || data.label !== 'notes-v1') return fail(new Error('Unexpected channel.'))
     channel = data
-    channel.onclose = () => fail(new Error('Device disconnected.'))
-    channel.onerror = () => fail(new Error('WebRTC data channel error.'))
+    channel.onclose = () => networkFailure('Device disconnected.')
+    channel.onerror = () => networkFailure('WebRTC data channel error.')
     function opened() {
       if (signal.aborted) return
-      clearTimeout(deadline)
+      stopChecks()
       updateNetwork()
       sound.pause()
       sound.stop()
@@ -214,8 +156,8 @@ async function connectNearby(session, inputURL) {
     sound.pause()
     $('micLevel').hidden = true
   }
-  async function transmit() {
-    const bytes = await signalBytes(pc, candidates)
+  async function transmit(description) {
+    const bytes = await signalBytes(description)
     signal.throwIfAborted()
     status(`Sending ${caller ? 'request' : 'reply'} · ${bytes.length} bytes · ${frameCount(bytes.length)} packets`)
     const phase = caller ? 'request' : 'reply'
@@ -251,13 +193,15 @@ async function connectNearby(session, inputURL) {
     status(caller ? 'Reply verified. Connecting over the local network…' : 'Request verified. Preparing automatic reply…')
     remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
     updateNetwork()
-    await negotiate(pc, remote, transmit)
-    if (signal.aborted || channel?.readyState === 'open') return
+    await negotiate(pc, remote, signal, transmit)
+    if (signal.aborted || failing || channel?.readyState === 'open') return
+    sampleChecks()
+    poll = setInterval(sampleChecks, 1000)
     status('Audio complete. Connecting over the local network…')
     updateNetwork()
     deadline = setTimeout(() => {
       updateNetwork()
-      fail(new Error('WebRTC timed out after the audio exchange.'))
+      networkFailure('WebRTC timed out after the audio exchange.')
     }, 35000)
   }
   send.onclick = async () => {
@@ -267,8 +211,7 @@ async function connectNearby(session, inputURL) {
     status('Preparing request…')
     try {
       attach(pc.createDataChannel('notes-v1'))
-      await pc.setLocalDescription(await pc.createOffer())
-      await transmit()
+      await publish(pc, await pc.createOffer(), signal, transmit)
       listen()
     } catch (error) { fail(error) }
   }

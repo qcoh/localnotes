@@ -122,7 +122,7 @@ $('listen').onclick = () => {
   }
   $('micLevel').hidden = true
   $('volume').value = 0
-  $('network').textContent = ''
+  $('checks').textContent = $('network').textContent = ''
   status('Preparing microphone…')
   dialog.showModal()
   if (navigator.wakeLock) {

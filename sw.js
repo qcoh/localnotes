@@ -1,4 +1,4 @@
-const cacheName = 'notes-v22'
+const cacheName = 'notes-v24'
 const assets = ['./', 'index.html', 'style.css', 'app.js', 'export.js', 'sound.js', 'ggwave-js.min.js', 'connect.js', 'pair.js', 'audio-input.js', 'manifest.webmanifest', 'icon.png']
 const shareURL = new URL('./share', self.location).href
 self.oninstall = event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()))
