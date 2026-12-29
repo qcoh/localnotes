@@ -47,11 +47,13 @@ dialog::backdrop { background:#0008 }
 dialog form { display:flex; justify-content:center; gap:8px }
 #connect,#call,#approve { width:100%; margin-bottom:10px }
 #pairing { width:480px; text-align:center }
-#exchange { display:grid; gap:10px; margin-bottom:14px }
+#exchange { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:14px }
 #pairing input { width:100%; margin:8px 0; font:16px monospace }
 #pairing summary { color:#8bdfb8; cursor:pointer; padding:12px }
 #qr,#camera { display:block; width:100%; height:auto; max-height:52dvh; object-fit:contain; margin:auto }
-#qr { image-rendering:pixelated; max-height:65dvh }
+#qr { image-rendering:pixelated; max-height:65dvh; cursor:zoom-in }
+#pairing.enlarged { width:96vw; max-width:96vw; padding:6px }
+#pairing.enlarged #qr { max-height:85dvh; cursor:zoom-out }
 #frame { display:block; margin-top:8px }
 #camera { margin-bottom:10px }
 #network:not(:empty) { display:block; margin:12px 0 }

@@ -107,10 +107,13 @@ async function negotiate(pc, description, signal, transmit) {
   if (description.type === 'offer') await publish(pc, await pc.createAnswer(), signal, transmit)
 }
 
-const qrChunk = 54
+const requestChunk = 54
+const replyChunk = 18
 
 function qrFrames(bytes, caller) {
+  const qrChunk = caller ? requestChunk : replyChunk
   const count = Math.ceil(bytes.length / qrChunk)
+  if (count > 255) throw new Error('Use copy and paste for this connection.')
   const id = crypto.getRandomValues(new Uint8Array(4))
   return Array.from({length:count}, (_, index) => {
     const chunk = bytes.subarray(index * qrChunk, (index + 1) * qrChunk)
@@ -119,12 +122,13 @@ function qrFrames(bytes, caller) {
 }
 
 function collectFrames(caller, progress) {
+  const qrChunk = caller ? replyChunk : requestChunk
   const chunks = new Map()
   let session
   return frame => {
     if (!frame || frame.length <= 8 || frame.length > qrChunk + 8 || frame[0] !== 78 || frame[1] !== (caller ? 2 : 1)) return
     const count = frame[6], index = frame[7]
-    if (count > 113 || index >= count || (index < count - 1 && frame.length !== qrChunk + 8)) return
+    if (count > Math.ceil(6144 / qrChunk) || index >= count || (index < count - 1 && frame.length !== qrChunk + 8)) return
     const id = frame.slice(2, 7).join('.')
     if (session && session !== id) return
     session = id
@@ -138,8 +142,8 @@ function collectFrames(caller, progress) {
   }
 }
 
-function drawCode(canvas, text) {
-  const qr = qrcode(0, 'M')
+function drawCode(canvas, text, reply = false) {
+  const qr = qrcode(reply ? 2 : 0, 'M')
   qr.addData(text)
   qr.make()
   const size = qr.getModuleCount()
@@ -153,6 +157,36 @@ function drawCode(canvas, text) {
       if (qr.isDark(y, x)) ctx.fillRect((x + 4) * 6, (y + 4) * 6, 6, 6)
     }
   }
+}
+
+function scanFrame(video, ctx, mode) {
+  const {videoWidth:w, videoHeight:h} = video
+  const side = Math.round(Math.min(w, h) * (mode === 2 ? 0.55 : 1))
+  const width = mode ? side : w, height = mode ? side : h
+  const scale = mode ? Math.min(3, 720 / side) : Math.min(1, 1280 / Math.max(w, h))
+  const canvas = ctx.canvas
+  canvas.width = Math.round(width * scale)
+  canvas.height = Math.round(height * scale)
+  ctx.drawImage(video, (w - width) / 2, (h - height) / 2, width, height, 0, 0, canvas.width, canvas.height)
+  const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  if (mode) {
+    const pixels = image.data
+    const histogram = new Uint32Array(256)
+    for (let i = 0; i < pixels.length; i += 4) {
+      const gray = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2
+      histogram[gray]++
+      pixels[i] = gray
+    }
+    const cutoff = pixels.length / 400
+    let low = 0, high = 255, dark = 0, light = 0
+    while (low < 255 && (dark += histogram[low]) < cutoff) low++
+    while (high > 0 && (light += histogram[high]) < cutoff) high--
+    const gain = 255 / Math.max(12, high - low)
+    for (let i = 0; i < pixels.length; i += 4) {
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = (pixels[i] - low) * gain
+    }
+  }
+  return jsQR(image.data, image.width, image.height, {inversionAttempts:'dontInvert'})
 }
 
 async function connectNearby(session) {
@@ -218,17 +252,28 @@ async function connectNearby(session) {
   const call = $('call')
   const receive = $('receive')
   let scanning, scanTimer, cycle
+  $('qr').onclick = () => {
+    const enlarged = $('pairing').classList.toggle('enlarged')
+    $('qr').setAttribute('aria-pressed', enlarged)
+    $('qr').scrollIntoView({block:'center'})
+  }
+  $('qr').onkeydown = event => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      $('qr').click()
+    }
+  }
   function showFrames(bytes) {
     const frames = qrFrames(bytes, caller)
     let index = 0
     const show = () => {
       if (outgoing.hidden) return
-      drawCode($('qr'), frames[index])
+      drawCode($('qr'), frames[index], !caller)
       $('frame').textContent = `QR ${index + 1} of ${frames.length} · Keep the camera still`
       index = (index + 1) % frames.length
     }
     show()
-    if (frames.length > 1) cycle = setInterval(show, 650)
+    if (frames.length > 1) cycle = setInterval(show, caller ? 650 : 1000)
   }
   function stopCamera() {
     scanning = null
@@ -242,6 +287,8 @@ async function connectNearby(session) {
   function clearCodes() {
     $('inCode').value = $('outCode').value = ''
     clearInterval(cycle)
+    $('pairing').classList.remove('enlarged')
+    $('qr').setAttribute('aria-pressed', 'false')
     $('frame').textContent = ''
     $('qr').width = 0
     outgoing.hidden = true
@@ -259,7 +306,7 @@ async function connectNearby(session) {
     $('outCode').value = text
     outgoing.hidden = false
     $('qr').hidden = false
-    status(caller ? 'Scan this request on the other device. Then scan its reply here.' : 'Scan this reply on the first device to finish connecting.')
+    status(caller ? 'Scan this request on the other device. Then scan its reply here.' : 'Scan this reply on the first device. Tap the QR code to enlarge it.')
     try { showFrames(bytes) } catch {
       $('qr').hidden = true
       status('QR unavailable. Copy the code to the other device instead.')
@@ -307,7 +354,9 @@ async function connectNearby(session) {
     if (busy) return
     const attempt = scanning = {}
     const collect = collectFrames(caller, (seen, count) => status(`Scanned ${seen} of ${count} · Keep still`))
-    status('Point the camera at the whole QR code. Frames repeat automatically.')
+    status('Center the whole QR code in the preview. Keep the white border visible.')
+    $('pairing').classList.remove('enlarged')
+    $('qr').setAttribute('aria-pressed', 'false')
     scan.textContent = 'Stop camera'
     outgoing.hidden = true
     const canvas = document.createElement('canvas')
@@ -318,20 +367,17 @@ async function connectNearby(session) {
       status('Camera unavailable. Allow camera access or paste a code.')
       $('manual').open = true
     }
+    let attemptNumber = 0
     function readFrame() {
       if (scanning !== attempt) return
       try {
         if (video.readyState >= 2 && video.videoWidth) {
-          const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
-          canvas.width = Math.round(video.videoWidth * scale)
-          canvas.height = Math.round(video.videoHeight * scale)
-          ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-          const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
-          const result = jsQR(image.data, image.width, image.height, {inversionAttempts:'dontInvert'})
+          const mode = caller ? attemptNumber++ % 3 : 0
+          const result = scanFrame(video, ctx, mode)
           const bytes = collect(result?.binaryData)
           if (bytes) return accept('notes:2:' + base64(bytes))
         }
-        scanTimer = setTimeout(readFrame, 180)
+        scanTimer = setTimeout(readFrame, 110)
       } catch { cameraFailed() }
     }
     try {
