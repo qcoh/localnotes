@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types notes-worker">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#101a19">
+<meta name="referrer" content="no-referrer">
+<title>Notes</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script defer src="export.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<main>
+<header><h1 id="heading">Notes</h1><button id="back" hidden>← Notes</button><span id="status" role="status"></span><button id="options" aria-label="Menu" aria-haspopup="dialog" aria-controls="settings">☰</button></header>
+<dialog id="settings" aria-label="Menu">
+<form method="dialog"><button id="export" class="primary">Export data</button><button>Cancel</button></form>
+</dialog>
+<section id="library">
+<input id="search" type="search" placeholder="Search notes" aria-label="Search notes" hidden>
+<div id="list"></div>
+<div id="empty">
+<svg viewBox="0 0 80 96" aria-hidden="true"><path d="M14 4h35l17 17v71H14zM49 4v18h17M25 42h30M25 54h30M25 66h18"/></svg>
+<strong>No notes yet</strong>
+
+</div>
+</section>
+<div id="writing" hidden>
+<div id="formatted" aria-hidden="true"></div>
+<textarea id="editor" maxlength="262144" placeholder="Start writing…" aria-label="Note"></textarea>
+</div>
+<footer>
+<div id="home"><button class="primary" id="create">＋ New note</button></div>
+<div id="actions" hidden><button id="share">Share</button></div>
+</footer>
+<dialog id="menu" aria-labelledby="selected">
+<strong id="selected"></strong>
+<form method="dialog"><button autofocus>Cancel</button><button type="button" id="discard">Delete note</button></form>
+</dialog>
+<dialog id="incoming" aria-labelledby="question">
+<strong id="question">Create a note from shared text?</strong>
+<p id="summary"></p>
+<form method="dialog"><button autofocus>Cancel</button><button class="primary" value="accept">Create note</button></form>
+</dialog>
+</main>
+</body>
+</html>
