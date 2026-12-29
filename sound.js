@@ -1,5 +1,5 @@
 const payloadSize = 120
-const blockSize = payloadSize + 7
+const partSize = length => Math.ceil((length + 4) / dataBlocks(length))
 const codecRate = 48000
 const packetGap = 0.45
 const dataBlocks = length => Math.ceil((length + 4) / payloadSize)
@@ -12,6 +12,8 @@ function xorInto(target, source) {
 }
 
 function signalFrames(bytes) {
+  const payloadSize = partSize(bytes.length)
+  const blockSize = payloadSize + 7
   const count = dataBlocks(bytes.length)
   const packet = new Uint8Array(count * payloadSize)
   packet.set(bytes)
@@ -33,6 +35,7 @@ function signalFrames(bytes) {
 }
 
 function recover(parts, length) {
+  const payloadSize = partSize(length)
   const count = dataBlocks(length)
   const stride = groups(length)
   for (let group = 0; group < stride; group++) {
@@ -84,14 +87,15 @@ function receiver(codec, rate, progress, complete, fail) {
     try { complete(recover(parts, length)) } catch (error) { fail(error) }
   }
   const receive = decodeInput(codec, rate, block => {
-    if (block.length !== blockSize) return
+    const blockSize = block.length
+    if (blockSize < 12 || blockSize > payloadSize + 7) return
     const view = new DataView(block.buffer, block.byteOffset, block.length)
     if (crc32(block.subarray(0, -4)) !== view.getInt32(blockSize - 4)) return
     const size = view.getUint16(0), index = block[2]
-    if (!size || size > 2048 || (length && size !== length) || index >= frameCount(size) || parts[index]) return
+    if (!size || size > 2048 || blockSize !== partSize(size) + 7 || (length && size !== length) || index >= frameCount(size) || parts[index]) return
     length = size
     parts[index] = block.slice(3, -4)
-    received += Math.max(0, Math.min(payloadSize, length - index * payloadSize))
+    received += Math.max(0, Math.min(partSize(length), length - index * partSize(length)))
     const count = frameCount(length)
     progress(received * 8, length * 8, index + 1, count, index >= dataBlocks(length))
     clearTimeout(timer)
@@ -181,7 +185,7 @@ async function openSound(context, signal, inputURL) {
             context.resume().catch(reject)
           }
           const blocks = Math.min(audio.length, Math.floor((context.currentTime - start) * codecRate / stride))
-          progress(Math.max(0, Math.min(bytes.length, blocks * payloadSize)) * 8, bytes.length * 8, Math.max(0, blocks), frameCount(bytes.length))
+          progress(Math.max(0, Math.min(bytes.length, blocks * partSize(bytes.length))) * 8, bytes.length * 8, Math.max(0, blocks), frameCount(bytes.length))
         }
         source.start(start)
         const timer = setInterval(update, 150)
