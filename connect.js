@@ -37,7 +37,7 @@ async function remoteSignal(bytes, type) {
 }
 
 async function connectNearby(session, inputURL) {
-  const {signal, status, fail, ready} = session
+  const {signal, status, fail, ready, transfer} = session
   if (!window.isSecureContext) throw new Error('This page is not secure. Open Notes over trusted HTTPS. HTTP on a LAN address cannot use the microphone.')
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is unavailable in this browser.')
   const missing = ['RTCPeerConnection', 'AudioContext', 'AudioWorkletNode', 'CompressionStream', 'DecompressionStream'].filter(name => !window[name])
@@ -79,33 +79,45 @@ async function connectNearby(session, inputURL) {
     quiet.disabled = true
     send.hidden = true
     sound.pause()
+    $('micLevel').hidden = true
   }
   async function transmit() {
     const bytes = await signalBytes(pc, candidates)
     signal.throwIfAborted()
     status(`Sending ${caller ? 'request' : 'response'} · about ${Math.ceil(duration(bytes.length) + 1)} seconds`)
-    await sound.send(bytes, quiet.checked)
+    const phase = caller ? 'request' : 'reply'
+    const update = (bits, total) => transfer(phase, 'Sending', bits, total)
+    update(0, bytes.length * 8)
+    await sound.send(bytes, quiet.checked, update)
     signal.throwIfAborted()
+    transfer(phase, 'Sent', bytes.length * 8, bytes.length * 8, true)
   }
   function listen() {
     if (quiet.checked && context.sampleRate < 40000) return fail(new Error('Quiet mode unavailable at this sample rate.'))
-    status(caller ? 'Listening for the reply…' : 'Listening… Start on one device only.')
-    sound.listen(quiet.checked, percent => {
+    const phase = caller ? 'reply' : 'request'
+    $('micLevel').hidden = false
+    status(caller ? 'Request sent. Listening for the automatic reply…' : 'Listening for a request. Start on one device only.')
+    const timeout = caller && setTimeout(() => fail(new Error('No reply detected. Check the other screen and try again.')), 30000)
+    if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), {once:true})
+    sound.listen(quiet.checked, (bits, total) => {
+      if (timeout) clearTimeout(timeout)
       quiet.disabled = true
       send.hidden = true
-      status(`Receiving · ${percent}%`)
+      transfer(phase, 'Decoded', bits, total)
+      status(`Receiving ${phase}… Keep both devices still.`)
     }, bytes => {
       lock()
+      transfer(phase, 'Verified', bytes.length * 8, bytes.length * 8, true)
       respond(bytes).catch(fail)
-    }, fail)
+    }, fail, level => { $('volume').value = level })
   }
   async function respond(bytes) {
-    status('Connecting…')
+    status(caller ? 'Reply verified. Connecting over the local network…' : 'Request verified. Preparing automatic reply…')
     await pc.setRemoteDescription(await remoteSignal(bytes, caller ? 'answer' : 'offer'))
     if (!caller) {
       await pc.setLocalDescription(await pc.createAnswer())
       await transmit()
-      if (channel?.readyState !== 'open') status('Waiting for connection…')
+      if (channel?.readyState !== 'open') status('Reply sent. Waiting for the local network connection…')
     }
   }
   send.onclick = async () => {

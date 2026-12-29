@@ -32,6 +32,11 @@
 <p>Use the same setting on both devices. Keep them still until both finish. If pairing fails, turn quiet mode off.</p>
 </div>
 <p id="progress" role="status"></p>
+<div id="transfers">
+<label>1 · Request <span id="requestBits"></span><progress id="requestBar" max="1" value="0"></progress></label>
+<label>2 · Reply <span id="replyBits"></span><progress id="replyBar" max="1" value="0"></progress></label>
+<label id="micLevel" hidden>Microphone level <meter id="volume" min="0" max="1" value="0"></meter></label>
+</div>
 <output id="code"></output>
 <button id="call" class="primary" hidden>Start pairing</button>
 <button id="approve" class="primary" hidden>Codes match</button>

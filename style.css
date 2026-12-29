@@ -46,7 +46,11 @@ dialog::backdrop { background:#0008 }
 #summary,#selected { display:block; max-width:28ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-bottom:18px }
 dialog form { display:flex; justify-content:center; gap:8px }
 #listen,#call,#approve { width:100%; margin-bottom:10px }
-#listening { width:360px; text-align:center }
+#listening { width:380px; text-align:center }
+#transfers { text-align:left; font-size:14px; font-variant-numeric:tabular-nums }
+#transfers label { display:flex; flex-wrap:wrap; justify-content:space-between; gap:4px; margin-bottom:12px }
+#transfers progress,#transfers meter { width:100%; height:12px; accent-color:#8bdfb8 }
+#transfers span { font-size:13px }
 #soundOptions { font-size:14px; color:#d5eee3 }
 #quiet { accent-color:#8bdfb8 }
 #code:not(:empty) { display:block; font: bold 32px monospace; letter-spacing:.14em; color:#8bdfb8; margin-bottom:18px }

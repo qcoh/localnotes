@@ -81,6 +81,7 @@ function receiver(rate, quiet, progress, complete) {
   const step = rate * period
   const coefficients = Array.from({length:32}, (_, i) => 2 * Math.cos(2 * Math.PI * tone(i, quiet) / rate))
   let samples = new Float32Array(), offset = 0, length, count = 0, locked = false
+  let missedSync = 0
   const metrics = new Float64Array(symbolCount * 8)
   const packet = []
   const powers = new Float64Array(16)
@@ -141,9 +142,11 @@ function receiver(rate, quiet, progress, complete) {
           shift += strength * i / 8
           weight += strength
         }
+        missedSync = weight ? 0 : missedSync + 1
+        if (missedSync >= 2) throw new Error('Lost the audio signal. Keep both devices close and try again.')
         offset += step * (sync.length + (weight ? shift / weight : 0))
         locked = true
-        if (!packet.length) progress(0)
+        if (!packet.length) progress(0, 0)
         continue
       }
       confidence(offset, 0, count * 8)
@@ -157,7 +160,7 @@ function receiver(rate, quiet, progress, complete) {
         length = packet[0] * 256 + packet[1]
         if (!length || length > 2048) throw new Error('Could not read the signal. Try standard mode at moderate volume.')
       }
-      progress(Math.min(100, Math.round(100 * packet.length / (length + 6))))
+      progress(Math.min(length, packet.length - 2) * 8, length * 8)
       if (packet.length >= length + 6) {
         const bytes = Uint8Array.from(packet)
         const payload = bytes.slice(2, length + 2)
@@ -184,15 +187,18 @@ async function openSound(context, signal, inputURL) {
   context.createMediaStreamSource(stream).connect(input)
   input.connect(context.destination)
   return {
-    listen(quiet, progress, complete, fail) {
+    listen(quiet, progress, complete, fail, level) {
       const receive = receiver(context.sampleRate, quiet, progress, complete)
       input.port.onmessage = event => {
+        let power = 0
+        for (const sample of event.data) power += sample * sample
+        level(Math.max(0, Math.min(1, 1 + Math.log10(power / event.data.length) / 7)))
         try { receive(event.data) } catch (error) { fail(error) }
       }
     },
     stop,
     pause() { input.port.onmessage = null },
-    async send(bytes, quiet) {
+    async send(bytes, quiet, progress) {
       if (bytes.length > 2048) throw new Error('Connection information too large.')
       const samples = waveform(bytes, context.sampleRate, quiet)
       const source = context.createBufferSource()
@@ -200,8 +206,20 @@ async function openSound(context, signal, inputURL) {
       source.buffer.copyToChannel(samples, 0)
       source.connect(context.destination)
       await new Promise(resolve => {
-        source.onended = resolve
-        source.start(context.currentTime + 0.6)
+        const start = context.currentTime + 0.6
+        const update = () => {
+          const blocks = Math.floor((context.currentTime - start) / (frameSize * period))
+          progress(Math.max(0, Math.min(bytes.length, blocks * blockSize - 2)) * 8, bytes.length * 8)
+        }
+        source.start(start)
+        const timer = setInterval(update, 150)
+        const stop = () => clearInterval(timer)
+        signal.addEventListener('abort', stop, {once:true})
+        source.onended = () => {
+          stop()
+          signal.removeEventListener('abort', stop)
+          resolve()
+        }
       })
     }
   }

@@ -116,12 +116,19 @@ $('listen').onclick = () => {
   $('code').textContent = ''
   $('approve').hidden = $('call').hidden = $('quiet').disabled = true
   $('soundOptions').hidden = false
+  for (const phase of ['request', 'reply']) {
+    $(phase + 'Bits').textContent = 'Waiting'
+    $(phase + 'Bar').value = 0
+  }
+  $('micLevel').hidden = true
+  $('volume').value = 0
   status('Preparing microphone…')
   dialog.showModal()
   const timer = setTimeout(() => fail(new Error('Pairing timed out. Try again.')), 300000)
   function stop() {
     clearTimeout(timer)
     controller.abort()
+    $('micLevel').hidden = true
     $('approve').hidden = $('call').hidden = $('soundOptions').hidden = true
     $('code').textContent = ''
   }
@@ -139,6 +146,13 @@ $('listen').onclick = () => {
   }).catch(fail)
   const session = {
     status, fail, signal,
+    transfer(phase, action, bits, total, finished = false) {
+      if (signal.aborted) return
+      const bar = $(phase + 'Bar')
+      if (total) bar.value = finished ? 1 : Math.min(0.99, bits / total)
+      else bar.removeAttribute('value')
+      $(phase + 'Bits').textContent = total ? `${action} ${bits} / ${total} bits` : 'Signal detected…'
+    },
     async ready(pc, channel, caller) {
       $('soundOptions').hidden = true
       status('Verifying device…')
