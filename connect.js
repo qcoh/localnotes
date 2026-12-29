@@ -84,11 +84,11 @@ async function connectNearby(session, inputURL) {
   async function transmit() {
     const bytes = await signalBytes(pc, candidates)
     signal.throwIfAborted()
-    status(`Sending ${caller ? 'request' : 'response'} · about ${Math.ceil(duration(bytes.length) + 1)} seconds`)
+    status(`Sending ${caller ? 'request' : 'reply'} · ${frameCount(bytes.length)} packets, about 9 seconds each`)
     const phase = caller ? 'request' : 'reply'
     const update = (bits, total, block, blocks) => {
       transfer(phase, 'Sending', bits, total, false, block, blocks)
-      if (block >= dataBlocks(bytes.length)) status(`Sending recovery data · block ${block} of ${blocks}`)
+      if (blocks) status(`${block >= dataBlocks(bytes.length) ? 'Sending recovery data' : 'Sending ' + phase} · packet ${Math.min(block + 1, blocks)} of ${blocks}`)
     }
     update(0, bytes.length * 8)
     await sound.send(bytes, quiet.checked, update)
@@ -99,15 +99,15 @@ async function connectNearby(session, inputURL) {
     if (quiet.checked && context.sampleRate < 40000) return fail(new Error('Quiet mode unavailable at this sample rate.'))
     const phase = caller ? 'reply' : 'request'
     $('micLevel').hidden = false
-    status(caller ? 'Request sent. Listening for the automatic reply…' : 'Listening for a request. Start on one device only.')
-    const timeout = caller && setTimeout(() => fail(new Error('No reply detected. Check the other screen and try again.')), 30000)
+    status(caller ? 'Listening for reply. First packet takes about 9 seconds.' : 'Listening. Start on one device only. Allow 9 seconds per packet.')
+    const timeout = caller && setTimeout(() => fail(new Error('No reply detected. Check the other screen and try again.')), 55000)
     if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), {once:true})
     sound.listen(quiet.checked, (bits, total, block, blocks, repairing) => {
       if (timeout) clearTimeout(timeout)
       quiet.disabled = true
       send.hidden = true
       transfer(phase, 'Checked', bits, total, false, block, blocks)
-      status(blocks ? `${repairing ? 'Checking recovery data' : 'Receiving ' + phase} · block ${block} of ${blocks}` : 'Signal detected. Checking first block…')
+      status(`${repairing ? 'Checking recovery data' : 'Receiving ' + phase} · packet ${block} of ${blocks}`)
     }, bytes => {
       lock()
       transfer(phase, 'Verified', bytes.length * 8, bytes.length * 8, true)
