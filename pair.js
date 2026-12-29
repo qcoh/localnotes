@@ -107,23 +107,17 @@ async function authenticate(session, pc, channel, caller, store) {
   await queue
 }
 
-$('listen').onclick = () => {
+$('connect').onclick = () => {
   $('settings').close()
-  const dialog = $('listening')
+  const dialog = $('pairing')
   const controller = new AbortController()
   const signal = controller.signal
   const status = text => { if (!signal.aborted) $('progress').textContent = text }
   $('code').textContent = ''
-  $('approve').hidden = $('call').hidden = $('quiet').disabled = true
-  $('soundOptions').hidden = false
-  for (const phase of ['request', 'reply']) {
-    $(phase + 'Bits').textContent = 'Waiting'
-    $(phase + 'Bar').value = 0
-  }
-  $('micLevel').hidden = true
-  $('volume').value = 0
+  $('approve').hidden = true
+  $('exchange').hidden = false
   $('checks').textContent = $('network').textContent = ''
-  status('Preparing microphone…')
+  status('Use the same local network. Show a request on one device and scan it on the other.')
   dialog.showModal()
   if (navigator.wakeLock) {
     navigator.wakeLock.request('screen').then(lock => {
@@ -136,8 +130,7 @@ $('listen').onclick = () => {
   function stop() {
     clearTimeout(timer)
     controller.abort()
-    $('micLevel').hidden = true
-    $('approve').hidden = $('call').hidden = $('soundOptions').hidden = true
+    $('approve').hidden = $('exchange').hidden = true
     $('code').textContent = ''
   }
   function fail(error) {
@@ -154,15 +147,8 @@ $('listen').onclick = () => {
   }).catch(fail)
   const session = {
     status, fail, signal,
-    transfer(phase, action, bits, total, finished = false, block, blocks) {
-      if (signal.aborted) return
-      const bar = $(phase + 'Bar')
-      if (total) bar.value = finished ? 1 : Math.min(0.99, blocks ? block / blocks : bits / total)
-      else bar.value = 0
-      $(phase + 'Bits').textContent = total ? `${action} ${bits} / ${total} bits` : '0 bits checked'
-    },
     async ready(pc, channel, caller) {
-      $('soundOptions').hidden = true
+      $('exchange').hidden = true
       status('Verifying device…')
       try { await authenticate(session, pc, channel, caller, store) }
       catch (error) { fail(error) }
@@ -173,5 +159,5 @@ $('listen').onclick = () => {
       $('code').textContent = ''
     }
   }
-  connectNearby(session, './audio-input.js').catch(fail)
+  connectNearby(session).catch(fail)
 }

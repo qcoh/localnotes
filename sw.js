@@ -1,8 +1,12 @@
-const cacheName = 'notes-v24'
-const assets = ['./', 'index.html', 'style.css', 'app.js', 'export.js', 'sound.js', 'ggwave-js.min.js', 'connect.js', 'pair.js', 'audio-input.js', 'manifest.webmanifest', 'icon.png']
+const cacheName = 'notes-v25'
+const assets = ['./', 'index.html', 'style.css', 'app.js', 'export.js', 'qrcode.js', 'jsQR.js', 'connect.js', 'pair.js', 'manifest.webmanifest', 'icon.png']
 const shareURL = new URL('./share', self.location).href
 self.oninstall = event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)).then(() => self.skipWaiting()))
-self.onactivate = event => event.waitUntil(self.clients.claim())
+self.onactivate = event => event.waitUntil((async () => {
+  const old = (await caches.keys()).filter(name => /^notes-v\d+$/.test(name) && name !== cacheName)
+  await Promise.all(old.map(name => caches.delete(name)))
+  await self.clients.claim()
+})())
 
 async function receive(request) {
   const error = status => new Response('Unable to receive this share.', {

@@ -83,21 +83,30 @@ async function negotiate(pc, description, signal, transmit) {
   if (description.type === 'offer') await publish(pc, await pc.createAnswer(), signal, transmit)
 }
 
-async function connectNearby(session, inputURL) {
-  const {signal, status, fail, ready, transfer} = session
-  if (!window.isSecureContext) throw new Error('This page is not secure. Open Notes over trusted HTTPS. HTTP on a LAN address cannot use the microphone.')
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone access is unavailable in this browser.')
-  const missing = ['RTCPeerConnection', 'AudioContext', 'AudioWorkletNode', 'CompressionStream', 'DecompressionStream'].filter(name => !window[name])
-  if (missing.length) throw new Error(`Browser support missing: ${missing.join(', ')}. Check browser settings or update your browser.`)
-  const context = new AudioContext()
-  const stopAudio = () => { if (context.state !== 'closed') context.close() }
-  signal.addEventListener('abort', stopAudio, {once:true})
-  const sound = await openSound(context, signal, inputURL)
-  signal.throwIfAborted()
+function drawCode(canvas, text) {
+  const qr = qrcode(0, 'M')
+  qr.addData(text)
+  qr.make()
+  const size = qr.getModuleCount()
+  canvas.width = canvas.height = (size + 8) * 6
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = 'white'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.fillStyle = 'black'
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (qr.isDark(y, x)) ctx.fillRect((x + 4) * 6, (y + 4) * 6, 6, 6)
+    }
+  }
+}
+
+async function connectNearby(session) {
+  const {signal, status, fail, ready} = session
+  if (!window.isSecureContext) throw new Error('Open Notes over trusted HTTPS or localhost to pair devices.')
+  const missing = ['RTCPeerConnection', 'CompressionStream', 'DecompressionStream'].filter(name => !window[name])
+  if (missing.length) throw new Error(`Browser support missing: ${missing.join(', ')}`)
   const pc = new RTCPeerConnection({iceServers:[]})
   signal.addEventListener('abort', () => pc.close(), {once:true})
-  const quiet = $('quiet')
-  const send = $('call')
   let caller = false, channel, busy = false, deadline
   const network = $('network')
   let remote, poll, failing = false, lastChecks = ''
@@ -139,9 +148,8 @@ async function connectNearby(session, inputURL) {
       if (signal.aborted) return
       stopChecks()
       updateNetwork()
-      sound.pause()
-      sound.stop()
-      stopAudio()
+      stopCamera()
+      clearCodes()
       ready(pc, channel, caller)
     }
     if (channel.readyState === 'open') opened()
@@ -149,74 +157,129 @@ async function connectNearby(session, inputURL) {
   }
   pc.oniceconnectionstatechange = pc.onconnectionstatechange = updateNetwork
   pc.ondatachannel = event => attach(event.channel)
-  function lock() {
-    busy = true
-    quiet.disabled = true
-    send.hidden = true
-    sound.pause()
-    $('micLevel').hidden = true
+  const video = $('camera')
+  const scan = $('scan')
+  const outgoing = $('outgoing')
+  const call = $('call')
+  const receive = $('receive')
+  let scanning, scanTimer
+  function stopCamera() {
+    scanning = null
+    clearTimeout(scanTimer)
+    video.srcObject?.getTracks().forEach(track => track.stop())
+    video.srcObject = null
+    video.hidden = true
+    scan.textContent = caller ? 'Scan reply' : 'Scan request'
+    outgoing.hidden = !$('outCode').value
   }
+  function clearCodes() {
+    $('inCode').value = $('outCode').value = ''
+    $('qr').width = 0
+    outgoing.hidden = true
+  }
+  clearCodes()
+  stopCamera()
+  call.hidden = receive.hidden = $('manual').open = false
+  scan.hidden = !navigator.mediaDevices?.getUserMedia
+  signal.addEventListener('abort', () => { stopCamera(); clearCodes() }, {once:true})
   async function transmit(description) {
     const bytes = await signalBytes(description)
     signal.throwIfAborted()
-    status(`Sending ${caller ? 'request' : 'reply'} · ${bytes.length} bytes · ${frameCount(bytes.length)} packets`)
-    const phase = caller ? 'request' : 'reply'
-    const update = (bits, total, block, blocks) => {
-      transfer(phase, 'Sending', bits, total, false, block, blocks)
-      if (blocks) status(`${block >= dataBlocks(bytes.length) ? 'Sending recovery data' : 'Sending ' + phase} · packet ${Math.min(block + 1, blocks)} of ${blocks}`)
+    const text = 'notes:1:' + base64(bytes)
+    if (text.length > 8192) throw new Error('Connection code too large.')
+    $('outCode').value = text
+    outgoing.hidden = false
+    $('qr').hidden = false
+    status(caller ? 'Scan this request on the other device. Then scan its reply here.' : 'Scan this reply on the first device to finish connecting.')
+    try { drawCode($('qr'), text) } catch {
+      $('qr').hidden = true
+      status('QR unavailable. Copy the code to the other device instead.')
     }
-    update(0, bytes.length * 8)
-    await sound.send(bytes, quiet.checked, update)
-    signal.throwIfAborted()
-    transfer(phase, 'Sent', bytes.length * 8, bytes.length * 8, true)
+    receive.hidden = !caller
+    busy = false
   }
-  function listen() {
-    if (quiet.checked && context.sampleRate < 40000) return fail(new Error('Quiet mode unavailable at this sample rate.'))
-    const phase = caller ? 'reply' : 'request'
-    $('micLevel').hidden = false
-    status(caller ? 'Listening for reply. Allow up to 10 seconds per packet.' : 'Listening. Start on one device only. Allow up to 10 seconds per packet.')
-    const timeout = caller && setTimeout(() => fail(new Error('No reply detected. Check the other screen and try again.')), 55000)
-    if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), {once:true})
-    sound.listen(quiet.checked, (bits, total, block, blocks, repairing) => {
-      if (timeout) clearTimeout(timeout)
-      quiet.disabled = true
-      send.hidden = true
-      transfer(phase, 'Checked', bits, total, false, block, blocks)
-      status(`${repairing ? 'Checking recovery data' : 'Receiving ' + phase} · packet ${block} of ${blocks}`)
-    }, bytes => {
-      lock()
-      transfer(phase, 'Verified', bytes.length * 8, bytes.length * 8, true)
-      respond(bytes).catch(fail)
-    }, fail, level => { $('volume').value = level })
+  $('copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($('outCode').value)
+      status('Code copied. Paste it on the other device.')
+    } catch {
+      $('outCode').select()
+      status('Copy the selected code manually.')
+    }
   }
-  async function respond(bytes) {
-    status(caller ? 'Reply verified. Connecting over the local network…' : 'Request verified. Preparing automatic reply…')
-    remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
-    updateNetwork()
-    await negotiate(pc, remote, signal, transmit)
-    if (signal.aborted || failing || channel?.readyState === 'open') return
-    sampleChecks()
-    poll = setInterval(sampleChecks, 1000)
-    status('Audio complete. Connecting over the local network…')
-    updateNetwork()
-    deadline = setTimeout(() => {
+  async function accept(text) {
+    if (busy || signal.aborted) return
+    busy = true
+    stopCamera()
+    try {
+      if (text.length > 8192 || !text.startsWith('notes:1:')) throw new Error()
+      remote = await remoteSignal(unbase64(text.slice(8)), caller ? 'answer' : 'offer')
+    } catch {
+      busy = false
+      status(`Invalid code. Scan or paste a Notes ${caller ? 'reply' : 'request'}.`)
+      return
+    }
+    if (signal.aborted) return
+    clearCodes()
+    call.hidden = receive.hidden = true
+    status(caller ? 'Connecting over the local network…' : 'Preparing reply…')
+    try {
+      await negotiate(pc, remote, signal, transmit)
+      if (signal.aborted || failing || channel?.readyState === 'open') return
+      sampleChecks()
+      poll = setInterval(sampleChecks, 1000)
       updateNetwork()
-      networkFailure('WebRTC timed out after the audio exchange.')
-    }, 35000)
+      deadline = setTimeout(() => networkFailure('WebRTC timed out. Start a new connection.'), 60000)
+    } catch (error) { fail(error) }
   }
-  send.onclick = async () => {
+  $('useCode').onclick = () => accept($('inCode').value.trim())
+  scan.onclick = async () => {
+    if (scanning) { stopCamera(); return }
     if (busy) return
-    lock()
-    caller = true
+    const attempt = scanning = {}
+    scan.textContent = 'Stop camera'
+    outgoing.hidden = true
+    const canvas = document.createElement('canvas')
+    const ctx = canvas.getContext('2d', {willReadFrequently:true})
+    function cameraFailed() {
+      if (scanning !== attempt) return
+      stopCamera()
+      status('Camera unavailable. Allow camera access or paste a code.')
+      $('manual').open = true
+    }
+    function readFrame() {
+      if (scanning !== attempt) return
+      try {
+        if (video.readyState >= 2 && video.videoWidth) {
+          const scale = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight))
+          canvas.width = Math.round(video.videoWidth * scale)
+          canvas.height = Math.round(video.videoHeight * scale)
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+          const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
+          const result = jsQR(image.data, image.width, image.height, {inversionAttempts:'dontInvert'})
+          if (result?.data.startsWith('notes:1:')) return accept(result.data)
+        }
+        scanTimer = setTimeout(readFrame, 180)
+      } catch { cameraFailed() }
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}})
+      if (scanning !== attempt) { stream.getTracks().forEach(track => track.stop()); return }
+      video.srcObject = stream
+      video.hidden = false
+      await video.play()
+      readFrame()
+    } catch { cameraFailed() }
+  }
+  call.onclick = async () => {
+    if (busy) return
+    busy = caller = true
+    stopCamera()
+    call.hidden = receive.hidden = true
     status('Preparing request…')
     try {
       attach(pc.createDataChannel('notes-v1'))
       await publish(pc, await pc.createOffer(), signal, transmit)
-      listen()
     } catch (error) { fail(error) }
   }
-  quiet.onchange = listen
-  send.hidden = false
-  quiet.disabled = false
-  listen()
 }

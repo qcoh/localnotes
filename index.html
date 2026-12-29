@@ -13,7 +13,8 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="export.js"></script>
 <script defer src="app.js"></script>
-<script defer src="sound.js"></script>
+<script defer src="qrcode.js"></script>
+<script defer src="jsQR.js"></script>
 <script defer src="connect.js"></script>
 <script defer src="pair.js"></script>
 </head>
@@ -21,28 +22,30 @@
 <main>
 <header><h1 id="heading">Notes</h1><button id="back" hidden>← Notes</button><span id="status" role="status"></span><button id="options" aria-label="Menu" aria-haspopup="dialog" aria-controls="settings">☰</button></header>
 <dialog id="settings" aria-label="Menu">
-<button id="listen">Listen for Devices</button>
+<button id="connect">Connect device</button>
 <form method="dialog"><button id="export" class="primary">Export data</button><button>Cancel</button></form>
 </dialog>
-<dialog id="listening" aria-labelledby="listenTitle">
-<strong id="listenTitle">Listen for Devices</strong> <span>ggwave · v24</span>
-<div id="soundOptions">
-<p>Open this window on both devices on the same local network. Place them close together. Tones will play. Start at low volume.</p>
-<label><input id="quiet" type="checkbox"> Quiet high frequencies (experimental)</label>
-<p>Use the same setting on both devices. Keep them still until both finish. If pairing fails, turn quiet mode off.</p>
-<label><input id="suppress" type="checkbox" checked disabled> Browser noise suppression</label>
-<div><span id="suppressionState" role="status"></span></div>
-</div>
+<dialog id="pairing" aria-labelledby="pairTitle">
+<strong id="pairTitle">Connect device</strong>
 <p id="progress" role="status"></p>
+<div id="exchange">
+<button id="call" class="primary">Show request QR</button>
+<div id="outgoing" hidden>
+<canvas id="qr" aria-label="Pairing QR code"></canvas>
+<input id="outCode" aria-label="Outgoing connection code" readonly>
+<button id="copy">Copy code</button>
+</div>
+<div id="receive">
+<video id="camera" muted playsinline hidden></video>
+<button id="scan">Scan request</button>
+<details id="manual"><summary>Paste a code instead</summary>
+<input id="inCode" placeholder="Connection code" aria-label="Incoming connection code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8192">
+<button id="useCode">Use code</button></details>
+</div>
+</div>
 <span id="network"></span>
 <div><span id="checks"></span></div>
-<div id="transfers">
-<label>1 · Request <span id="requestBits"></span><progress id="requestBar" max="1" value="0"></progress></label>
-<label>2 · Reply <span id="replyBits"></span><progress id="replyBar" max="1" value="0"></progress></label>
-<label id="micLevel" hidden>Microphone level <meter id="volume" min="0" max="1" value="0"></meter></label>
-</div>
 <output id="code"></output>
-<button id="call" class="primary" hidden>Start pairing</button>
 <button id="approve" class="primary" hidden>Codes match</button>
 <form method="dialog"><button>Close</button></form>
 </dialog>
