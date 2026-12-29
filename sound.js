@@ -109,14 +109,45 @@ function receiver(codec, rate, progress, complete, fail) {
 }
 
 async function openSound(context, signal, inputURL) {
+  const suppress = $('suppress')
+  const state = $('suppressionState')
+  suppress.disabled = true
+  state.textContent = ''
   await context.resume()
   signal.throwIfAborted()
   const [gg] = await Promise.all([import('./ggwave-js.min.js'), context.audioWorklet.addModule(inputURL)])
   signal.throwIfAborted()
-  const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}})
+  const audio = {echoCancellation:false, noiseSuppression:suppress.checked, autoGainControl:false}
+  const stream = await navigator.mediaDevices.getUserMedia({audio})
   const stop = () => stream.getTracks().forEach(track => track.stop())
   if (signal.aborted) { stop(); signal.throwIfAborted() }
   signal.addEventListener('abort', stop, {once:true})
+  const track = stream.getAudioTracks()[0]
+  const supported = navigator.mediaDevices.getSupportedConstraints?.().noiseSuppression
+  function reportSuppression() {
+    const active = track.getSettings?.().noiseSuppression
+    if (typeof active === 'boolean') {
+      suppress.checked = active
+      state.textContent = active ? 'On for this microphone' : 'Off for this microphone'
+    } else {
+      state.textContent = supported ? 'Browser did not report the setting' : 'Unavailable in this browser'
+    }
+    suppress.disabled = !track.applyConstraints || (!supported && active === undefined)
+  }
+  reportSuppression()
+  suppress.onchange = async () => {
+    suppress.disabled = true
+    const requested = suppress.checked
+    try {
+      await track.applyConstraints({...audio, noiseSuppression:requested})
+      if (!signal.aborted) reportSuppression()
+    } catch {
+      if (signal.aborted) return
+      suppress.checked = !requested
+      reportSuppression()
+      state.textContent = 'Could not change microphone settings'
+    }
+  }
   const input = new AudioWorkletNode(context, 'notes-input')
   context.createMediaStreamSource(stream).connect(input)
   input.connect(context.destination)
