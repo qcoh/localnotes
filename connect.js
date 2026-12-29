@@ -25,8 +25,28 @@ async function publish(pc, description, signal, transmit) {
   await transmit(pc.localDescription)
 }
 
+const signalTerms = [
+  'v=0\r\no=- ', ' 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE ',
+  'a=msid-semantic: WMS', 'm=application ', ' UDP/DTLS/SCTP webrtc-datachannel',
+  'c=IN IP4 ', 'a=candidate:', ' 1 udp ', ' 1 tcp ', ' typ host', ' tcptype active',
+  ' generation 0', ' network-id ', ' network-cost ', 'a=end-of-candidates',
+  'a=ice-ufrag:', 'a=ice-pwd:', 'a=ice-options:trickle', 'a=fingerprint:sha-256 ',
+  'a=setup:actpass', 'a=setup:active', 'a=setup:passive', 'a=mid:', 'a=sctp-port:5000',
+  'a=max-message-size:262144', 'a=max-message-size:', '.local', '\r\n'
+]
+
+function expandSignal(text) {
+  return text.replace(/[\x00-\x1b]/g, token => signalTerms[token.charCodeAt(0)])
+}
+
 async function signalBytes(description) {
-  const stream = new Blob([JSON.stringify(description)]).stream().pipeThrough(new CompressionStream('deflate'))
+  const {type, sdp} = description
+  let packed = sdp
+  for (const [i, term] of signalTerms.entries()) packed = packed.replaceAll(term, String.fromCharCode(i))
+  const compact = expandSignal(packed) === sdp
+  const data = new TextEncoder().encode(compact ? packed : sdp)
+  const header = (type === 'offer' ? 1 : 2) + (compact ? 0 : 2)
+  const stream = new Blob([Uint8Array.of(header), data]).stream().pipeThrough(new CompressionStream('deflate'))
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
@@ -41,9 +61,13 @@ async function remoteSignal(bytes, expectedType) {
     buffer.set(value, length)
     length += value.length
   }
-  const description = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(buffer.subarray(0, length)))
   const invalid = new Error('Invalid connection request.')
-  if (description?.type !== expectedType || typeof description.sdp !== 'string') throw invalid
+  const header = buffer[0]
+  if (header < 1 || header > 4 || (header % 2 ? 'offer' : 'answer') !== expectedType) throw invalid
+  const text = new TextDecoder('utf-8', {fatal:true}).decode(buffer.subarray(1, length))
+  const sdp = header <= 2 ? expandSignal(text) : text
+  if (sdp.length > 16384) throw invalid
+  const description = {type:expectedType, sdp}
   const lines = description.sdp.split(/\r?\n/)
   const media = lines.filter(line => line.startsWith('m='))
   const candidates = lines.filter(line => line.startsWith('a=candidate:'))
@@ -81,6 +105,37 @@ function iceSummary(stats) {
 async function negotiate(pc, description, signal, transmit) {
   await pc.setRemoteDescription(description)
   if (description.type === 'offer') await publish(pc, await pc.createAnswer(), signal, transmit)
+}
+
+const qrChunk = 54
+
+function qrFrames(bytes, caller) {
+  const count = Math.ceil(bytes.length / qrChunk)
+  const id = crypto.getRandomValues(new Uint8Array(4))
+  return Array.from({length:count}, (_, index) => {
+    const chunk = bytes.subarray(index * qrChunk, (index + 1) * qrChunk)
+    return String.fromCharCode(78, caller ? 1 : 2, ...id, count, index, ...chunk)
+  })
+}
+
+function collectFrames(caller, progress) {
+  const chunks = new Map()
+  let session
+  return frame => {
+    if (!frame || frame.length <= 8 || frame.length > qrChunk + 8 || frame[0] !== 78 || frame[1] !== (caller ? 2 : 1)) return
+    const count = frame[6], index = frame[7]
+    if (count > 113 || index >= count || (index < count - 1 && frame.length !== qrChunk + 8)) return
+    const id = frame.slice(2, 7).join('.')
+    if (session && session !== id) return
+    session = id
+    if (chunks.has(index)) return
+    chunks.set(index, frame.slice(8))
+    progress(chunks.size, count)
+    if (chunks.size !== count) return
+    const bytes = new Uint8Array((count - 1) * qrChunk + chunks.get(count - 1).length)
+    for (const [part, data] of chunks) bytes.set(data, part * qrChunk)
+    return bytes
+  }
 }
 
 function drawCode(canvas, text) {
@@ -162,7 +217,19 @@ async function connectNearby(session) {
   const outgoing = $('outgoing')
   const call = $('call')
   const receive = $('receive')
-  let scanning, scanTimer
+  let scanning, scanTimer, cycle
+  function showFrames(bytes) {
+    const frames = qrFrames(bytes, caller)
+    let index = 0
+    const show = () => {
+      if (outgoing.hidden) return
+      drawCode($('qr'), frames[index])
+      $('frame').textContent = `QR ${index + 1} of ${frames.length} · Keep the camera still`
+      index = (index + 1) % frames.length
+    }
+    show()
+    if (frames.length > 1) cycle = setInterval(show, 650)
+  }
   function stopCamera() {
     scanning = null
     clearTimeout(scanTimer)
@@ -174,6 +241,8 @@ async function connectNearby(session) {
   }
   function clearCodes() {
     $('inCode').value = $('outCode').value = ''
+    clearInterval(cycle)
+    $('frame').textContent = ''
     $('qr').width = 0
     outgoing.hidden = true
   }
@@ -185,13 +254,13 @@ async function connectNearby(session) {
   async function transmit(description) {
     const bytes = await signalBytes(description)
     signal.throwIfAborted()
-    const text = 'notes:1:' + base64(bytes)
+    const text = 'notes:2:' + base64(bytes)
     if (text.length > 8192) throw new Error('Connection code too large.')
     $('outCode').value = text
     outgoing.hidden = false
     $('qr').hidden = false
     status(caller ? 'Scan this request on the other device. Then scan its reply here.' : 'Scan this reply on the first device to finish connecting.')
-    try { drawCode($('qr'), text) } catch {
+    try { showFrames(bytes) } catch {
       $('qr').hidden = true
       status('QR unavailable. Copy the code to the other device instead.')
     }
@@ -212,7 +281,7 @@ async function connectNearby(session) {
     busy = true
     stopCamera()
     try {
-      if (text.length > 8192 || !text.startsWith('notes:1:')) throw new Error()
+      if (text.length > 8192 || !text.startsWith('notes:2:')) throw new Error()
       remote = await remoteSignal(unbase64(text.slice(8)), caller ? 'answer' : 'offer')
     } catch {
       busy = false
@@ -237,6 +306,8 @@ async function connectNearby(session) {
     if (scanning) { stopCamera(); return }
     if (busy) return
     const attempt = scanning = {}
+    const collect = collectFrames(caller, (seen, count) => status(`Scanned ${seen} of ${count} · Keep still`))
+    status('Point the camera at the whole QR code. Frames repeat automatically.')
     scan.textContent = 'Stop camera'
     outgoing.hidden = true
     const canvas = document.createElement('canvas')
@@ -257,7 +328,8 @@ async function connectNearby(session) {
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
           const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
           const result = jsQR(image.data, image.width, image.height, {inversionAttempts:'dontInvert'})
-          if (result?.data.startsWith('notes:1:')) return accept(result.data)
+          const bytes = collect(result?.binaryData)
+          if (bytes) return accept('notes:2:' + base64(bytes))
         }
         scanTimer = setTimeout(readFrame, 180)
       } catch { cameraFailed() }
