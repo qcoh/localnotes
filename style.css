@@ -45,5 +45,10 @@ dialog { max-width:90vw; background:#263936; color:inherit; border:1px solid #ff
 dialog::backdrop { background:#0008 }
 #summary,#selected { display:block; max-width:28ch; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-bottom:18px }
 dialog form { display:flex; justify-content:center; gap:8px }
+#listen,#call,#approve { width:100%; margin-bottom:10px }
+#listening { width:360px; text-align:center }
+#soundOptions { font-size:14px; color:#d5eee3 }
+#quiet { accent-color:#8bdfb8 }
+#code:not(:empty) { display:block; font: bold 32px monospace; letter-spacing:.14em; color:#8bdfb8; margin-bottom:18px }
 #discard { background:#ffbcb4; color:#481914 }
 #home button { padding-inline:22px }

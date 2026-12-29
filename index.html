@@ -13,12 +13,29 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="export.js"></script>
 <script defer src="app.js"></script>
+<script defer src="sound.js"></script>
+<script defer src="connect.js"></script>
+<script defer src="pair.js"></script>
 </head>
 <body>
 <main>
 <header><h1 id="heading">Notes</h1><button id="back" hidden>← Notes</button><span id="status" role="status"></span><button id="options" aria-label="Menu" aria-haspopup="dialog" aria-controls="settings">☰</button></header>
 <dialog id="settings" aria-label="Menu">
+<button id="listen">Listen for Devices</button>
 <form method="dialog"><button id="export" class="primary">Export data</button><button>Cancel</button></form>
+</dialog>
+<dialog id="listening" aria-labelledby="listenTitle">
+<strong id="listenTitle">Listen for Devices</strong>
+<div id="soundOptions">
+<p>Open this window on both devices on the same local network. Place them close together. Tones will play. Start at low volume.</p>
+<label><input id="quiet" type="checkbox"> Quiet high frequencies (experimental)</label>
+<p>Use the same setting on both devices. Switch off if pairing fails.</p>
+</div>
+<p id="progress" role="status"></p>
+<output id="code"></output>
+<button id="call" class="primary" hidden>Start pairing</button>
+<button id="approve" class="primary" hidden>Codes match</button>
+<form method="dialog"><button>Close</button></form>
 </dialog>
 <section id="library">
 <input id="search" type="search" placeholder="Search notes" aria-label="Search notes" hidden>
