@@ -1,10 +1,62 @@
 const sync = [3, 12, 5, 14, 7, 1]
 const period = 0.024
-const blockSize = 32
+const payloadSize = 32
+const blockSize = payloadSize + 7
 const symbolCount = (blockSize + 1) * 2
 const frameSize = sync.length + symbolCount
 const tone = (n, quiet) => quiet ? 15800 + n * 120 : 820 + n * 125
-const duration = length => Math.ceil((length + 6) / blockSize) * frameSize * period
+const dataBlocks = length => Math.ceil((length + 4) / payloadSize)
+const groups = length => Math.ceil(dataBlocks(length) / 4)
+const frameCount = length => dataBlocks(length) + groups(length)
+const duration = length => frameCount(length) * frameSize * period
+
+function xorInto(target, source) {
+  for (let i = 0; i < source.length; i++) target[i] ^= source[i]
+}
+
+function signalFrames(bytes) {
+  const count = dataBlocks(bytes.length)
+  const packet = new Uint8Array(count * payloadSize)
+  packet.set(bytes)
+  new DataView(packet.buffer).setInt32(bytes.length, crc32(bytes))
+  const parity = Array.from({length:groups(bytes.length)}, () => new Uint8Array(payloadSize))
+  return Array.from({length:count + parity.length}, (_, index) => {
+    const block = new Uint8Array(blockSize)
+    const view = new DataView(block.buffer)
+    view.setUint16(0, bytes.length)
+    block[2] = index
+    if (index < count) {
+      const part = packet.subarray(index * payloadSize, (index + 1) * payloadSize)
+      block.set(part, 3)
+      xorInto(parity[index % parity.length], part)
+    } else block.set(parity[index - count], 3)
+    view.setInt32(blockSize - 4, crc32(block.subarray(0, -4)))
+    return block
+  })
+}
+
+function recover(parts, length) {
+  const count = dataBlocks(length)
+  const stride = groups(length)
+  for (let group = 0; group < stride; group++) {
+    const repair = parts[count + group]
+    let missing = -1
+    for (let i = group; i < count; i += stride) {
+      if (parts[i]) {
+        if (repair) xorInto(repair, parts[i])
+      } else {
+        if (!repair || missing !== -1) throw new Error('Too many damaged blocks. Move closer and retry.')
+        missing = i
+      }
+    }
+    if (missing !== -1) parts[missing] = repair
+  }
+  const packet = new Uint8Array(count * payloadSize)
+  for (let i = 0; i < count; i++) packet.set(parts[i], i * payloadSize)
+  const payload = packet.slice(0, length)
+  if (crc32(payload) !== new DataView(packet.buffer).getInt32(length)) throw new Error('Checksum failed. Please retry.')
+  return payload
+}
 
 function parity(value) {
   value ^= value >> 4
@@ -55,14 +107,9 @@ function decodeBlock(metrics) {
 }
 
 function waveform(bytes, rate, quiet) {
-  const packet = new Uint8Array(bytes.length + 6)
-  const view = new DataView(packet.buffer)
-  view.setUint16(0, bytes.length)
-  packet.set(bytes, 2)
-  view.setInt32(packet.length - 4, crc32(bytes))
   const symbols = []
-  for (let i = 0; i < packet.length; i += blockSize) {
-    symbols.push(...sync.map(n => n | (15 - n) << 4), ...encodeBlock(packet.subarray(i, i + blockSize)))
+  for (const block of signalFrames(bytes)) {
+    symbols.push(...sync.map(n => n | (15 - n) << 4), ...encodeBlock(block))
   }
   const samples = new Float32Array(Math.round((symbols.length + 1) * rate * period))
   for (const [i, symbol] of symbols.entries()) {
@@ -83,7 +130,8 @@ function receiver(rate, quiet, progress, complete) {
   let samples = new Float32Array(), offset = 0, length, count = 0, locked = false
   let missedSync = 0
   const metrics = new Float64Array(symbolCount * 8)
-  const packet = []
+  const parts = []
+  let received = 0, index = 0
   const powers = new Float64Array(16)
   const floor = new Float64Array(32)
   const size = Math.round(step * 0.78)
@@ -141,7 +189,7 @@ function receiver(rate, quiet, progress, complete) {
       const left = powers[sync[i]] / low
       const high = measure(at, 16)
       sum += Math.max(left, powers[15 - sync[i]] / high)
-      if (!packet.length && i === 1 && sum < 0.8) return 0
+      if (!index && i === 1 && sum < 0.8) return 0
     }
     return sum
   }
@@ -154,7 +202,7 @@ function receiver(rate, quiet, progress, complete) {
     while (offset + step <= samples.length) {
       if (!locked) {
         if (offset + (sync.length + 1) * step > samples.length) break
-        if (!packet.length && score(offset) < 3.6) {
+        if (!index && score(offset) < 3.6) {
           if (++searchSteps % 4 === 0 && offset >= step) {
             observations++
             measure(offset - step, 0, true)
@@ -164,7 +212,7 @@ function receiver(rate, quiet, progress, complete) {
           continue
         }
         let weight = 0, shift = 0
-        for (let i = packet.length ? -4 : -2; i <= (packet.length ? 4 : 7); i++) {
+        for (let i = index ? -4 : -2; i <= (index ? 4 : 7); i++) {
           const at = offset + step * i / 8
           if (at < 0) continue
           const strength = Math.max(0, score(at) - 3) ** 2
@@ -175,27 +223,32 @@ function receiver(rate, quiet, progress, complete) {
         if (missedSync >= 2) throw new Error('Lost the audio signal. Keep both devices close and try again.')
         offset += step * (sync.length + (weight ? shift / weight : 0))
         locked = true
-        if (!packet.length) progress(0, 0)
+        if (!index) progress(0, 0)
         continue
       }
       confidence(offset, 0, count * 8)
       confidence(offset, 16, count * 8 + 4)
       offset += step
       if (++count < symbolCount) continue
-      packet.push(...decodeBlock(metrics))
+      const block = decodeBlock(metrics)
+      const view = new DataView(block.buffer)
       count = 0
       locked = false
+      if (crc32(block.subarray(0, -4)) === view.getInt32(blockSize - 4)) {
+        const size = view.getUint16(0)
+        if (!size || size > 2048 || (length && size !== length) || block[2] < index || block[2] >= frameCount(size)) throw new Error('Inconsistent signal. Restart pairing.')
+        length = size
+        index = block[2]
+        parts[index] = block.slice(3, -4)
+        received += Math.max(0, Math.min(payloadSize, length - index * payloadSize))
+      }
+      index++
       if (!length) {
-        length = packet[0] * 256 + packet[1]
-        if (!length || length > 2048) throw new Error('Could not read the signal. Try standard mode at moderate volume.')
+        if (index >= 3) throw new Error('Could not verify the opening blocks. Retry in standard mode.')
+        continue
       }
-      progress(Math.min(length, packet.length - 2) * 8, length * 8)
-      if (packet.length >= length + 6) {
-        const bytes = Uint8Array.from(packet)
-        const payload = bytes.slice(2, length + 2)
-        if (crc32(payload) !== new DataView(bytes.buffer).getInt32(length + 2)) throw new Error('Signal damaged. Keep both devices still and retry in standard mode.')
-        return complete(payload)
-      }
+      progress(received * 8, length * 8, index, frameCount(length), index > dataBlocks(length))
+      if (index >= frameCount(length)) return complete(recover(parts, length))
     }
     const discard = Math.max(0, Math.floor(offset - step))
     samples = samples.slice(discard)
@@ -215,10 +268,22 @@ async function openSound(context, signal, inputURL) {
   const input = new AudioWorkletNode(context, 'notes-input')
   context.createMediaStreamSource(stream).connect(input)
   input.connect(context.destination)
+  let watchdog
+  function pause() {
+    clearInterval(watchdog)
+    input.port.onmessage = null
+  }
+  signal.addEventListener('abort', pause, {once:true})
   return {
     listen(quiet, progress, complete, fail, level) {
+      pause()
+      let lastInput = performance.now()
+      watchdog = setInterval(() => {
+        if (performance.now() - lastInput > 5000) fail(new Error('Microphone input stopped. Keep this window active and restart pairing.'))
+      }, 1000)
       const receive = receiver(context.sampleRate, quiet, progress, complete)
       input.port.onmessage = event => {
+        lastInput = performance.now()
         let power = 0
         for (const sample of event.data) power += sample * sample
         level(Math.max(0, Math.min(1, 1 + Math.log10(power / event.data.length) / 7)))
@@ -226,7 +291,7 @@ async function openSound(context, signal, inputURL) {
       }
     },
     stop,
-    pause() { input.port.onmessage = null },
+    pause,
     async send(bytes, quiet, progress) {
       if (bytes.length > 2048) throw new Error('Connection information too large.')
       const samples = waveform(bytes, context.sampleRate, quiet)
@@ -234,11 +299,24 @@ async function openSound(context, signal, inputURL) {
       source.buffer = context.createBuffer(1, samples.length, context.sampleRate)
       source.buffer.copyToChannel(samples, 0)
       source.connect(context.destination)
-      await new Promise(resolve => {
-        const start = context.currentTime + 0.6
+      await new Promise((resolve, reject) => {
+        const start = context.currentTime + 1.2
+        let previous = context.currentTime, advanced = performance.now(), resumed = false
         const update = () => {
+          if (context.currentTime !== previous) {
+            previous = context.currentTime
+            advanced = performance.now()
+            resumed = false
+          } else if (performance.now() - advanced > 5000) {
+            stop()
+            reject(new Error('Audio playback stalled. Keep this window active and restart pairing.'))
+            return
+          } else if (!resumed && context.state !== 'running') {
+            resumed = true
+            context.resume().catch(reject)
+          }
           const blocks = Math.floor((context.currentTime - start) / (frameSize * period))
-          progress(Math.max(0, Math.min(bytes.length, blocks * blockSize - 2)) * 8, bytes.length * 8)
+          progress(Math.max(0, Math.min(bytes.length, blocks * payloadSize)) * 8, bytes.length * 8, Math.max(0, blocks), frameCount(bytes.length))
         }
         source.start(start)
         const timer = setInterval(update, 150)

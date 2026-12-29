@@ -124,7 +124,14 @@ $('listen').onclick = () => {
   $('volume').value = 0
   status('Preparing microphone…')
   dialog.showModal()
-  const timer = setTimeout(() => fail(new Error('Pairing timed out. Try again.')), 300000)
+  if (navigator.wakeLock) {
+    navigator.wakeLock.request('screen').then(lock => {
+      const release = () => lock.release().catch(() => {})
+      if (signal.aborted) release()
+      else signal.addEventListener('abort', release, {once:true})
+    }).catch(() => {})
+  }
+  const timer = setTimeout(() => fail(new Error('Pairing timed out. Try again.')), 420000)
   function stop() {
     clearTimeout(timer)
     controller.abort()
@@ -146,12 +153,12 @@ $('listen').onclick = () => {
   }).catch(fail)
   const session = {
     status, fail, signal,
-    transfer(phase, action, bits, total, finished = false) {
+    transfer(phase, action, bits, total, finished = false, block, blocks) {
       if (signal.aborted) return
       const bar = $(phase + 'Bar')
-      if (total) bar.value = finished ? 1 : Math.min(0.99, bits / total)
-      else bar.removeAttribute('value')
-      $(phase + 'Bits').textContent = total ? `${action} ${bits} / ${total} bits` : 'Signal detected…'
+      if (total) bar.value = finished ? 1 : Math.min(0.99, blocks ? block / blocks : bits / total)
+      else bar.value = 0
+      $(phase + 'Bits').textContent = total ? `${action} ${bits} / ${total} bits` : '0 bits checked'
     },
     async ready(pc, channel, caller) {
       $('soundOptions').hidden = true

@@ -86,7 +86,10 @@ async function connectNearby(session, inputURL) {
     signal.throwIfAborted()
     status(`Sending ${caller ? 'request' : 'response'} · about ${Math.ceil(duration(bytes.length) + 1)} seconds`)
     const phase = caller ? 'request' : 'reply'
-    const update = (bits, total) => transfer(phase, 'Sending', bits, total)
+    const update = (bits, total, block, blocks) => {
+      transfer(phase, 'Sending', bits, total, false, block, blocks)
+      if (block >= dataBlocks(bytes.length)) status(`Sending recovery data · block ${block} of ${blocks}`)
+    }
     update(0, bytes.length * 8)
     await sound.send(bytes, quiet.checked, update)
     signal.throwIfAborted()
@@ -99,12 +102,12 @@ async function connectNearby(session, inputURL) {
     status(caller ? 'Request sent. Listening for the automatic reply…' : 'Listening for a request. Start on one device only.')
     const timeout = caller && setTimeout(() => fail(new Error('No reply detected. Check the other screen and try again.')), 30000)
     if (timeout) signal.addEventListener('abort', () => clearTimeout(timeout), {once:true})
-    sound.listen(quiet.checked, (bits, total) => {
+    sound.listen(quiet.checked, (bits, total, block, blocks, repairing) => {
       if (timeout) clearTimeout(timeout)
       quiet.disabled = true
       send.hidden = true
-      transfer(phase, 'Decoded', bits, total)
-      status(`Receiving ${phase}… Keep both devices still.`)
+      transfer(phase, 'Checked', bits, total, false, block, blocks)
+      status(blocks ? `${repairing ? 'Checking recovery data' : 'Receiving ' + phase} · block ${block} of ${blocks}` : 'Signal detected. Checking first block…')
     }, bytes => {
       lock()
       transfer(phase, 'Verified', bytes.length * 8, bytes.length * 8, true)
