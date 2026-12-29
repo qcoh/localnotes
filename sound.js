@@ -85,32 +85,52 @@ function receiver(rate, quiet, progress, complete) {
   const metrics = new Float64Array(symbolCount * 8)
   const packet = []
   const powers = new Float64Array(16)
-  function measure(start, base) {
+  const floor = new Float64Array(32)
+  const size = Math.round(step * 0.78)
+  const window = Float64Array.from({length:size}, (_, i) => {
+    const edge = Math.min(i, size - 1 - i) / size
+    return edge >= 0.2 ? 1 : Math.sin(edge * Math.PI * 2.5) ** 2
+  })
+  const segment = new Float64Array(size)
+  let lastStart = -1, observations = 0, searchSteps = 0
+  function measure(start, base, learn = false) {
     let total = 0
-    const first = Math.round(start + step * 0.2)
-    const last = Math.round(start + step * 0.89)
+    const first = Math.round(start + step * 0.15)
+    if (first !== lastStart) {
+      for (let j = 0; j < size; j++) segment[j] = samples[first + j] * window[j]
+      lastStart = first
+    }
     for (let i = 0; i < 16; i++) {
       let a = 0, b = 0
       const coefficient = coefficients[base + i]
-      for (let j = first; j < last; j++) {
-        const v = samples[j] + coefficient * a - b
+      for (let j = 0; j < size; j++) {
+        const v = segment[j] + coefficient * a - b
         b = a
         a = v
       }
-      powers[i] = a * a + b * b - coefficient * a * b
+      const energy = a * a + b * b - coefficient * a * b
+      const bin = base + i
+      if (learn) {
+        const weight = observations < 10 ? 1 / observations : energy < floor[bin] ? 0.25 : 0.06
+        floor[bin] += weight * (energy - floor[bin])
+      }
+      const residual = Math.max(0, energy - 1.6 * floor[bin])
+      powers[i] = residual * residual / (energy + 4 * floor[bin] + 1e-10)
       total += powers[i]
     }
     return total + 0.00001
   }
   function confidence(start, base, index) {
     const total = measure(start, base)
+    const strongest = Math.max(...powers)
+    const reliability = Math.min(1, strongest / (0.00001 + 2 * (total - strongest)))
     for (let bit = 0; bit < 4; bit++) {
       let zero = 0, one = 0
       for (let i = 0; i < 16; i++) {
         if (i & (1 << bit)) one = Math.max(one, powers[i])
         else zero = Math.max(zero, powers[i])
       }
-      metrics[index + bit] = (one - zero) / total
+      metrics[index + bit] = reliability * (one - zero) / total
     }
   }
   function score(start) {
@@ -130,10 +150,19 @@ function receiver(rate, quiet, progress, complete) {
     joined.set(samples)
     joined.set(chunk, samples.length)
     samples = joined
+    lastStart = -1
     while (offset + step <= samples.length) {
       if (!locked) {
         if (offset + (sync.length + 1) * step > samples.length) break
-        if (!packet.length && score(offset) < 3.6) { offset += step / 4; continue }
+        if (!packet.length && score(offset) < 3.6) {
+          if (++searchSteps % 4 === 0 && offset >= step) {
+            observations++
+            measure(offset - step, 0, true)
+            measure(offset - step, 16, true)
+          }
+          offset += step / 4
+          continue
+        }
         let weight = 0, shift = 0
         for (let i = packet.length ? -4 : -2; i <= (packet.length ? 4 : 7); i++) {
           const at = offset + step * i / 8
