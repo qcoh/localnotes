@@ -118,7 +118,7 @@ $('listen').onclick = () => {
   $('soundOptions').hidden = false
   status('Preparing microphone…')
   dialog.showModal()
-  const timer = setTimeout(() => fail(new Error('Pairing timed out. Try again.')), 180000)
+  const timer = setTimeout(() => fail(new Error('Pairing timed out. Try again.')), 300000)
   function stop() {
     clearTimeout(timer)
     controller.abort()

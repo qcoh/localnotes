@@ -1,18 +1,57 @@
-const sync = [3, 12, 3, 12, 3, 12, 7, 8]
-const period = 0.02
-const tone = (n, quiet) => quiet ? 15800 + n * 120 : 900 + n * 180
+const sync = [3, 12, 5, 14, 7, 1]
+const period = 0.024
+const blockSize = 32
+const symbolCount = (blockSize + 1) * 2
+const frameSize = sync.length + symbolCount
+const tone = (n, quiet) => quiet ? 15800 + n * 120 : 820 + n * 125
+const duration = length => Math.ceil((length + 6) / blockSize) * frameSize * period
 
-function encodeNibble(n) {
-  const a = n & 1, b = n >> 1 & 1, c = n >> 2 & 1, d = n >> 3
-  return n | (a ^ b ^ d) << 4 | (a ^ c ^ d) << 5 | (b ^ c ^ d) << 6 | (a ^ b ^ c) << 7
+function parity(value) {
+  value ^= value >> 4
+  value ^= value >> 2
+  return (value ^ value >> 1) & 1
 }
 
-function decodeNibble(value) {
-  for (let i = 0; i < 16; i++) {
-    const diff = encodeNibble(i) ^ value
-    if (!(diff & (diff - 1))) return i
+const branches = Array.from({length:128}, (_, state) => parity(state & 0o171) | parity(state & 0o133) << 1)
+const position = index => index * 17 % symbolCount
+
+function encodeBlock(bytes) {
+  const symbols = new Uint8Array(symbolCount)
+  let state = 0
+  for (let i = 0; i < symbolCount * 4; i++) {
+    state = (state << 1 | (bytes[i >> 3] >> (i % 8) & 1)) & 127
+    symbols[position(i >> 2)] |= branches[state] << (2 * (i % 4))
   }
-  throw new Error('Unclear signal. Move closer and retry.')
+  return symbols
+}
+
+function decodeBlock(metrics) {
+  const trace = new Uint8Array(symbolCount * 4 * 64)
+  let scores = new Float64Array(64).fill(-Infinity)
+  let next = new Float64Array(64)
+  scores[0] = 0
+  for (let i = 0; i < symbolCount * 4; i++) {
+    const offset = position(i >> 2) * 8 + 2 * (i % 4)
+    const a = metrics[offset], b = metrics[offset + 1]
+    const weights = [0, a, b, a + b]
+    for (let state = 0; state < 64; state++) {
+      const lower = state >> 1
+      const left = scores[lower] + weights[branches[state]]
+      const right = scores[lower + 32] + weights[branches[state + 64]]
+      next[state] = Math.max(left, right)
+      trace[i * 64 + state] = right > left ? lower + 32 : lower
+    }
+    const swap = scores
+    scores = next
+    next = swap
+  }
+  const bytes = new Uint8Array(blockSize)
+  let state = 0
+  for (let i = symbolCount * 4 - 1; i >= 0; i--) {
+    if (i < blockSize * 8) bytes[i >> 3] |= (state & 1) << (i % 8)
+    state = trace[i * 64 + state]
+  }
+  return bytes
 }
 
 function waveform(bytes, rate, quiet) {
@@ -21,9 +60,11 @@ function waveform(bytes, rate, quiet) {
   view.setUint16(0, bytes.length)
   packet.set(bytes, 2)
   view.setInt32(packet.length - 4, crc32(bytes))
-  const symbols = [...sync]
-  for (const byte of packet) symbols.push(encodeNibble(byte >> 4), encodeNibble(byte & 15))
-  const samples = new Float32Array(Math.round(symbols.length * rate * period))
+  const symbols = []
+  for (let i = 0; i < packet.length; i += blockSize) {
+    symbols.push(...sync.map(n => n | (15 - n) << 4), ...encodeBlock(packet.subarray(i, i + blockSize)))
+  }
+  const samples = new Float32Array(Math.round((symbols.length + 1) * rate * period))
   for (const [i, symbol] of symbols.entries()) {
     const start = Math.round(i * rate * period)
     const end = Math.round((i + 1) * rate * period)
@@ -39,60 +80,94 @@ function waveform(bytes, rate, quiet) {
 function receiver(rate, quiet, progress, complete) {
   const step = rate * period
   const coefficients = Array.from({length:32}, (_, i) => 2 * Math.cos(2 * Math.PI * tone(i, quiet) / rate))
-  let samples = new Float32Array(), offset = 0, locked = false, high, length
+  let samples = new Float32Array(), offset = 0, length, count = 0, locked = false
+  const metrics = new Float64Array(symbolCount * 8)
   const packet = []
-  function peak(start, base) {
-    let best = -1, power = 0.00001
-    for (let i = base; i < base + 16; i++) {
+  const powers = new Float64Array(16)
+  function measure(start, base) {
+    let total = 0
+    const first = Math.round(start + step * 0.2)
+    const last = Math.round(start + step * 0.89)
+    for (let i = 0; i < 16; i++) {
       let a = 0, b = 0
-      const coefficient = coefficients[i]
-      for (let j = Math.round(start + step * 0.19); j < start + step * 0.81; j++) {
+      const coefficient = coefficients[base + i]
+      for (let j = first; j < last; j++) {
         const v = samples[j] + coefficient * a - b
         b = a
         a = v
       }
-      const energy = a * a + b * b - coefficient * a * b
-      if (energy > power) { power = energy; best = i - base }
+      powers[i] = a * a + b * b - coefficient * a * b
+      total += powers[i]
     }
-    return best
+    return total + 0.00001
   }
-  function matches(start) {
-    return sync.every((n, i) => peak(start + i * step, 0) === n)
+  function confidence(start, base, index) {
+    const total = measure(start, base)
+    for (let bit = 0; bit < 4; bit++) {
+      let zero = 0, one = 0
+      for (let i = 0; i < 16; i++) {
+        if (i & (1 << bit)) one = Math.max(one, powers[i])
+        else zero = Math.max(zero, powers[i])
+      }
+      metrics[index + bit] = (one - zero) / total
+    }
+  }
+  function score(start) {
+    let sum = 0
+    for (let i = 0; i < sync.length; i++) {
+      const at = start + i * step
+      const low = measure(at, 0)
+      const left = powers[sync[i]] / low
+      const high = measure(at, 16)
+      sum += Math.max(left, powers[15 - sync[i]] / high)
+      if (!packet.length && i === 1 && sum < 0.8) return 0
+    }
+    return sum
   }
   return chunk => {
     const joined = new Float32Array(samples.length + chunk.length)
     joined.set(samples)
     joined.set(chunk, samples.length)
     samples = joined
-    while (!locked && offset + (sync.length + 1) * step <= samples.length) {
-      if (matches(offset)) {
-        let width = 0
-        while (width < 7 && matches(offset + (width + 1) * step / 8)) width++
-        offset += step * (sync.length + width / 16)
+    while (offset + step <= samples.length) {
+      if (!locked) {
+        if (offset + (sync.length + 1) * step > samples.length) break
+        if (!packet.length && score(offset) < 3.6) { offset += step / 4; continue }
+        let weight = 0, shift = 0
+        for (let i = packet.length ? -4 : -2; i <= (packet.length ? 4 : 7); i++) {
+          const at = offset + step * i / 8
+          if (at < 0) continue
+          const strength = Math.max(0, score(at) - 3) ** 2
+          shift += strength * i / 8
+          weight += strength
+        }
+        offset += step * (sync.length + (weight ? shift / weight : 0))
         locked = true
-      } else offset += step / 8
-    }
-    while (locked && offset + step <= samples.length) {
-      const symbol = peak(offset, 0) | peak(offset, 16) << 4
-      const nibble = decodeNibble(symbol)
-      offset += step
-      if (high === undefined) { high = nibble; continue }
-      packet.push(high * 16 + nibble)
-      high = undefined
-      if (packet.length === 2) {
-        length = packet[0] * 256 + packet[1]
-        if (!length || length > 2048) throw new Error('Invalid signal length.')
+        if (!packet.length) progress(0)
+        continue
       }
-      if (length) progress(Math.round(100 * packet.length / (length + 6)))
-      if (packet.length === length + 6) {
+      confidence(offset, 0, count * 8)
+      confidence(offset, 16, count * 8 + 4)
+      offset += step
+      if (++count < symbolCount) continue
+      packet.push(...decodeBlock(metrics))
+      count = 0
+      locked = false
+      if (!length) {
+        length = packet[0] * 256 + packet[1]
+        if (!length || length > 2048) throw new Error('Could not read the signal. Try standard mode at moderate volume.')
+      }
+      progress(Math.min(100, Math.round(100 * packet.length / (length + 6))))
+      if (packet.length >= length + 6) {
         const bytes = Uint8Array.from(packet)
-        const payload = bytes.slice(2, -4)
-        if (crc32(payload) !== new DataView(bytes.buffer).getInt32(length + 2)) throw new Error('Signal damaged. Try again.')
+        const payload = bytes.slice(2, length + 2)
+        if (crc32(payload) !== new DataView(bytes.buffer).getInt32(length + 2)) throw new Error('Signal damaged. Keep both devices still and retry in standard mode.')
         return complete(payload)
       }
     }
-    samples = samples.slice(Math.floor(offset))
-    offset %= 1
+    const discard = Math.max(0, Math.floor(offset - step))
+    samples = samples.slice(discard)
+    offset -= discard
   }
 }
 

@@ -83,7 +83,7 @@ async function connectNearby(session, inputURL) {
   async function transmit() {
     const bytes = await signalBytes(pc, candidates)
     signal.throwIfAborted()
-    status(`Sending ${caller ? 'request' : 'response'} · about ${Math.ceil(bytes.length * 0.04 + 1)} seconds`)
+    status(`Sending ${caller ? 'request' : 'response'} · about ${Math.ceil(duration(bytes.length) + 1)} seconds`)
     await sound.send(bytes, quiet.checked)
     signal.throwIfAborted()
   }
