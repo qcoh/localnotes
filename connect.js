@@ -130,6 +130,34 @@ async function remoteSignal(bytes, type) {
   return {type, sdp}
 }
 
+function candidateSummary(description) {
+  const lines = description?.sdp.match(/^a=candidate:.*$/gm) || []
+  const counts = new Map()
+  for (const line of lines) {
+    const fields = line.split(/\s+/)
+    const host = fields[4] || ''
+    const family = host.endsWith('.local') ? 'mDNS' : host.includes(':') ? 'IPv6' : 'IPv4'
+    const label = `${family}/${fields[2]?.toLowerCase() === 'udp' ? 'UDP' : 'TCP'}`
+    counts.set(label, (counts.get(label) || 0) + 1)
+  }
+  return Array.from(counts, ([name, count]) => `${count} ${name}`).join(', ') || 'none'
+}
+
+async function negotiate(pc, description, sendReply) {
+  if (description.type === 'answer') return pc.setRemoteDescription(description)
+  const lines = description.sdp.split(/\r?\n/)
+  const candidates = lines.filter(line => line.startsWith('a=candidate:'))
+  if (!candidates.length) throw new Error('The peer supplied no network addresses.')
+  const sdp = lines.filter(line => !line.startsWith('a=candidate:') && line !== 'a=end-of-candidates').join('\r\n')
+  await pc.setRemoteDescription({type: description.type, sdp})
+  await pc.setLocalDescription(await pc.createAnswer())
+  await sendReply()
+  for (const line of candidates) {
+    await pc.addIceCandidate({candidate:line.slice(2), sdpMLineIndex:0})
+  }
+  await pc.addIceCandidate({candidate:'', sdpMLineIndex:0})
+}
+
 async function connectNearby(session, inputURL) {
   const {signal, status, fail, ready, transfer} = session
   if (!window.isSecureContext) throw new Error('This page is not secure. Open Notes over trusted HTTPS. HTTP on a LAN address cannot use the microphone.')
@@ -149,13 +177,26 @@ async function connectNearby(session, inputURL) {
   }
   const quiet = $('quiet')
   const send = $('call')
-  let caller = false, channel, busy = false
+  let caller = false, channel, busy = false, deadline
+  const network = $('network')
+  let remote
+  function updateNetwork() {
+    if (signal.aborted) return
+    const dtls = pc.sctp?.transport?.state || 'pending'
+    network.textContent = `ICE: ${pc.iceConnectionState} · DTLS: ${dtls} · Channel: ${channel?.readyState || 'pending'} · Local: ${candidateSummary(pc.localDescription)} · Peer: ${candidateSummary(remote)}`
+    if (pc.iceConnectionState === 'failed') fail(new Error('No direct network path. Check local network permissions, Wi-Fi isolation and firewalls.'))
+    else if (pc.connectionState === 'failed') fail(new Error('WebRTC transport failed. Check the connection stages below.'))
+  }
+  signal.addEventListener('abort', () => clearTimeout(deadline), {once:true})
   function attach(data) {
     if (channel || data.label !== 'notes-v1') return fail(new Error('Unexpected channel.'))
     channel = data
     channel.onclose = () => fail(new Error('Device disconnected.'))
+    channel.onerror = () => fail(new Error('WebRTC data channel error.'))
     function opened() {
       if (signal.aborted) return
+      clearTimeout(deadline)
+      updateNetwork()
       sound.pause()
       sound.stop()
       stopAudio()
@@ -164,9 +205,7 @@ async function connectNearby(session, inputURL) {
     if (channel.readyState === 'open') opened()
     else channel.onopen = opened
   }
-  pc.onconnectionstatechange = () => {
-    if (pc.connectionState === 'failed') fail(new Error('Could not connect. Check both devices are on the same local network.'))
-  }
+  pc.oniceconnectionstatechange = pc.onconnectionstatechange = updateNetwork
   pc.ondatachannel = event => attach(event.channel)
   function lock() {
     busy = true
@@ -210,12 +249,16 @@ async function connectNearby(session, inputURL) {
   }
   async function respond(bytes) {
     status(caller ? 'Reply verified. Connecting over the local network…' : 'Request verified. Preparing automatic reply…')
-    await pc.setRemoteDescription(await remoteSignal(bytes, caller ? 'answer' : 'offer'))
-    if (!caller) {
-      await pc.setLocalDescription(await pc.createAnswer())
-      await transmit()
-      if (channel?.readyState !== 'open') status('Reply sent. Waiting for the local network connection…')
-    }
+    remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
+    updateNetwork()
+    await negotiate(pc, remote, transmit)
+    if (signal.aborted || channel?.readyState === 'open') return
+    status('Audio complete. Connecting over the local network…')
+    updateNetwork()
+    deadline = setTimeout(() => {
+      updateNetwork()
+      fail(new Error('WebRTC timed out after the audio exchange.'))
+    }, 35000)
   }
   send.onclick = async () => {
     if (busy) return

@@ -25,13 +25,14 @@
 <form method="dialog"><button id="export" class="primary">Export data</button><button>Cancel</button></form>
 </dialog>
 <dialog id="listening" aria-labelledby="listenTitle">
-<strong id="listenTitle">Listen for Devices</strong> <span>ggwave · v20</span>
+<strong id="listenTitle">Listen for Devices</strong> <span>ggwave · v21</span>
 <div id="soundOptions">
 <p>Open this window on both devices on the same local network. Place them close together. Tones will play. Start at low volume.</p>
 <label><input id="quiet" type="checkbox"> Quiet high frequencies (experimental)</label>
 <p>Use the same setting on both devices. Keep them still until both finish. If pairing fails, turn quiet mode off.</p>
 </div>
 <p id="progress" role="status"></p>
+<span id="network"></span>
 <div id="transfers">
 <label>1 · Request <span id="requestBits"></span><progress id="requestBar" max="1" value="0"></progress></label>
 <label>2 · Reply <span id="replyBits"></span><progress id="replyBar" max="1" value="0"></progress></label>
