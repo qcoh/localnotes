@@ -27,7 +27,7 @@
 <strong id="pairTitle">Connect device</strong>
 <p id="progress" role="status"></p>
 <div id="exchange">
-<button id="audioMode" class="primary">Chirp audio</button>
+<button id="audioMode" class="primary">Near-ultrasonic audio</button>
 <button id="call">Create text code</button>
 <div id="outgoing" hidden>
 <input id="outCode" aria-label="Outgoing connection code" readonly>
@@ -40,8 +40,7 @@
 </div>
 </div>
 <div id="acoustic" hidden>
-<p>Use the same mode on both devices. Keep both screens open. Start at low volume.</p>
-<label>Chirp mode <select id="profile"><option value="fast">Fast</option><option value="robust">Robust</option><option value="inaudible">Near-ultrasonic</option></select></label>
+<p>Keep devices close and still. Keep both screens open. Start at low volume.</p>
 <progress id="airtime" max="1" value="0" aria-label="Audio transfer"></progress>
 <span id="audioInfo"></span>
 <button id="sendAudio" class="primary" disabled>Send request</button>

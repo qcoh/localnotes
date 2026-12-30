@@ -229,7 +229,7 @@ async function connectNearby(session) {
     busy = true
     $('exchange').hidden = true
     $('acoustic').hidden = false
-    $('sendAudio').disabled = $('profile').disabled = true
+    $('sendAudio').disabled = true
     $('airtime').value = 0
     $('audioInfo').textContent = ''
     status('Preparing microphone…')
@@ -238,9 +238,9 @@ async function connectNearby(session) {
       const context = new AudioContext()
       signal.addEventListener('abort', () => { if (context.state !== 'closed') context.close() }, {once:true})
       await context.resume()
-      const {openChirp} = await import('./acoustic.js')
+      const {openAudio} = await import('./acoustic.js')
       signal.throwIfAborted()
-      audio = await openChirp(context, session, async bytes => {
+      audio = await openAudio(context, session, async bytes => {
         busy = true
         remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
         signal.throwIfAborted()
@@ -248,7 +248,6 @@ async function connectNearby(session) {
       })
       signal.throwIfAborted()
       busy = false
-      $('profile').disabled = false
     } catch (error) { fail(error) }
   }
   $('sendAudio').onclick = call.onclick = async () => {

@@ -1,13 +1,12 @@
-import { getModem } from './chirp.js'
+import * as modem from './ultrasonic.js'
 
-export async function openChirp(context, session, onReceive) {
+export async function openAudio(context, session, onReceive) {
   const {signal, status, fail} = session
-  const mode = document.getElementById('profile')
   const send = document.getElementById('sendAudio')
   const bar = document.getElementById('airtime')
   const info = document.getElementById('audioInfo')
   const rate = context.sampleRate
-  let decoder, modem, active = false, stopped = false, timer, watchdog, lastInput, header
+  let decoder, active = false, stopped = false, timer, watchdog, lastInput, header
   const request = 211, reply = 212, ack = 213, idSize = 8, maxAttempts = 4
   let id, outgoing, retry, finishPlayback, attempts = 0, delivered = false
   const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}})
@@ -26,7 +25,7 @@ export async function openChirp(context, session, onReceive) {
   signal.addEventListener('abort', stop, {once:true})
   await context.audioWorklet.addModule('./mic.js')
   signal.throwIfAborted()
-  const input = new AudioWorkletNode(context, 'chirp-input')
+  const input = new AudioWorkletNode(context, 'ultrasonic-input')
   context.createMediaStreamSource(stream).connect(input)
   input.connect(context.destination)
   function listen() {
@@ -36,14 +35,13 @@ export async function openChirp(context, session, onReceive) {
     lastInput = performance.now()
     header = null
     bar.value = 0
-    send.disabled = mode.disabled = !!id
+    send.disabled = !!id
     if (!id) status('Listening. Tap Send request on one device only.')
     else if (!delivered) status(outgoing.type === request ? 'Listening for the automatic reply…' : 'Waiting for reply confirmation…')
   }
   function selectMode() {
-    modem = getModem(mode.value)
-    if (!modem.supports(rate)) return fail(new Error('Choose a different mode for this microphone.'))
-    info.textContent = `${modem.label} · ${rate} Hz`
+    if (!modem.supports(rate)) return fail(new Error('Near-ultrasound requires a sample rate of at least 44.1 kHz.'))
+    info.textContent = `18.5–20 kHz · ${rate} Hz`
     listen()
   }
   async function play({type, payload}) {
@@ -73,13 +71,13 @@ export async function openChirp(context, session, onReceive) {
   }
   async function sendFrame() {
     if (stopped) return
-    if (++attempts > maxAttempts) return fail(new Error('No audio confirmation after four attempts. Try Robust on both devices.'))
+    if (++attempts > maxAttempts) return fail(new Error('No audio confirmation after four attempts. Move devices closer or use text codes.'))
     const label = outgoing.type === request ? 'request' : 'reply'
     status(`Sending ${label} · attempt ${attempts}/${maxAttempts}…`)
     await play(outgoing)
     if (stopped) return
     listen()
-    const wait = outgoing.type === request ? 24 + modem.airtime(modem.maxPayload) : 3 + modem.airtime(idSize)
+    const wait = outgoing.type === request ? 24 + modem.airtime(outgoing.payload.length) : 3 + modem.airtime(idSize)
     function repeat() {
       if (header) retry = setTimeout(repeat, 500)
       else sendFrame().catch(fail)
@@ -112,7 +110,6 @@ export async function openChirp(context, session, onReceive) {
     }
     await onReceive(payload.slice(idSize))
   }
-  mode.onchange = selectMode
   input.port.onmessage = ({data}) => {
     if (!active || signal.aborted) return
     lastInput = performance.now()
@@ -120,7 +117,7 @@ export async function openChirp(context, session, onReceive) {
       for (const event of decoder.process(data)) {
         if (event.kind === 'header' && expected(event.type)) {
           header = event
-          send.disabled = mode.disabled = true
+          send.disabled = true
           status(event.type === ack ? 'Receiving confirmation…' : event.type === reply ? 'Receiving reply…' : 'Receiving request…')
         } else if (event.kind === 'progress' && header) {
           bar.value = event.symbols / event.totalSymbols
@@ -138,8 +135,8 @@ export async function openChirp(context, session, onReceive) {
           }
           active = false
           clearTimeout(retry)
-          send.disabled = mode.disabled = true
-          info.textContent = `${payload.length} bytes verified · ${event.stats.correctedBytes} corrected`
+          send.disabled = true
+          info.textContent = `${payload.length} bytes verified · ${event.stats.correctedSymbols} symbols corrected`
           receive(event.frame).catch(fail)
           return
         }
@@ -154,11 +151,11 @@ export async function openChirp(context, session, onReceive) {
     stop,
     pause() {
       active = false
-      send.disabled = mode.disabled = true
+      send.disabled = true
     },
     async transmit(bytes, caller) {
       signal.throwIfAborted()
-      if (bytes.length + idSize > modem.maxPayload) throw new Error('Description too large for this mode. Try Fast.')
+      if (bytes.length + idSize > modem.maxPayload) throw new Error('Description too large for audio. Use text codes.')
       if (caller) id = crypto.getRandomValues(new Uint8Array(idSize))
       const payload = new Uint8Array(idSize + bytes.length)
       payload.set(id)

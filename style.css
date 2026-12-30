@@ -50,7 +50,6 @@ dialog form { display:flex; justify-content:center; gap:8px }
 #exchange { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:14px }
 #pairing input { width:100%; margin:8px 0; font:16px monospace }
 #pairing summary { color:#8bdfb8; cursor:pointer; padding:12px }
-#acoustic select { font:inherit; border-radius:12px; padding:6px }
 #airtime,#audioInfo { display:block; width:100%; margin:12px 0; accent-color:#8bdfb8 }
 #sendAudio { margin-bottom:12px }
 #network:not(:empty) { display:block; margin:12px 0 }

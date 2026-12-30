@@ -1,4 +1,4 @@
-function crc32(bytes) {
+export function crc32(bytes) {
   let crc = -1
   for (const byte of bytes) {
     crc ^= byte

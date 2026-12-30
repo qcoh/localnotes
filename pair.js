@@ -119,7 +119,7 @@ $('connect').onclick = () => {
   $('audioMode').hidden = false
   $('acoustic').hidden = true
   $('checks').textContent = $('network').textContent = ''
-  status('On the same local network, choose Chirp audio on both devices or exchange text codes.')
+  status('On the same local network, choose near-ultrasonic audio on both devices or exchange text codes.')
   dialog.showModal()
   if (navigator.wakeLock) {
     navigator.wakeLock.request('screen').then(lock => {

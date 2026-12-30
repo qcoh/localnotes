@@ -1,4 +1,4 @@
-class ChirpInput extends AudioWorkletProcessor {
+class UltrasonicInput extends AudioWorkletProcessor {
   constructor() {
     super()
     this.samples = new Float32Array(2048)
@@ -17,4 +17,4 @@ class ChirpInput extends AudioWorkletProcessor {
     return true
   }
 }
-registerProcessor('chirp-input', ChirpInput)
+registerProcessor('ultrasonic-input', UltrasonicInput)
