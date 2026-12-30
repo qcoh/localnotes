@@ -242,7 +242,6 @@ async function connectNearby(session) {
       signal.throwIfAborted()
       audio = await openChirp(context, session, async bytes => {
         busy = true
-        if (caller) audio.stop()
         remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
         signal.throwIfAborted()
         await establish()
