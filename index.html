@@ -13,8 +13,6 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="export.js"></script>
 <script defer src="app.js"></script>
-<script defer src="qrcode.js"></script>
-<script defer src="jsQR.js"></script>
 <script defer src="connect.js"></script>
 <script defer src="pair.js"></script>
 </head>
@@ -29,20 +27,24 @@
 <strong id="pairTitle">Connect device</strong>
 <p id="progress" role="status"></p>
 <div id="exchange">
-<button id="call" class="primary">Show request QR</button>
+<button id="audioMode" class="primary">Chirp audio</button>
+<button id="call">Create text code</button>
 <div id="outgoing" hidden>
-<canvas id="qr" role="button" tabindex="0" aria-label="Pairing QR code. Tap to enlarge."></canvas>
-<span id="frame"></span>
 <input id="outCode" aria-label="Outgoing connection code" readonly>
 <button id="copy">Copy code</button>
 </div>
 <div id="receive">
-<video id="camera" muted playsinline hidden></video>
-<button id="scan">Scan request</button>
-<details id="manual"><summary>Paste a code instead</summary>
+<details id="manual"><summary>Paste a code</summary>
 <input id="inCode" placeholder="Connection code" aria-label="Incoming connection code" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="8192">
 <button id="useCode">Use code</button></details>
 </div>
+</div>
+<div id="acoustic" hidden>
+<p>Use the same mode on both devices. Keep both screens open. Start at low volume.</p>
+<label>Chirp mode <select id="profile"><option value="fast">Fast</option><option value="robust">Robust</option><option value="inaudible">Near-ultrasonic</option></select></label>
+<progress id="airtime" max="1" value="0" aria-label="Audio transfer"></progress>
+<span id="audioInfo"></span>
+<button id="sendAudio" class="primary" disabled>Send request</button>
 </div>
 <span id="network"></span>
 <div><span id="checks"></span></div>

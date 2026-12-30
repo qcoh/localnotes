@@ -50,12 +50,9 @@ dialog form { display:flex; justify-content:center; gap:8px }
 #exchange { display:grid; grid-template-columns:minmax(0,1fr); gap:10px; margin-bottom:14px }
 #pairing input { width:100%; margin:8px 0; font:16px monospace }
 #pairing summary { color:#8bdfb8; cursor:pointer; padding:12px }
-#qr,#camera { display:block; width:100%; height:auto; max-height:52dvh; object-fit:contain; margin:auto }
-#qr { image-rendering:pixelated; max-height:65dvh; cursor:zoom-in }
-#pairing.enlarged { width:96vw; max-width:96vw; padding:6px }
-#pairing.enlarged #qr { max-height:85dvh; cursor:zoom-out }
-#frame { display:block; margin-top:8px }
-#camera { margin-bottom:10px }
+#acoustic select { font:inherit; border-radius:12px; padding:6px }
+#airtime,#audioInfo { display:block; width:100%; margin:12px 0; accent-color:#8bdfb8 }
+#sendAudio { margin-bottom:12px }
 #network:not(:empty) { display:block; margin:12px 0 }
 #code:not(:empty) { display:block; font: bold 32px monospace; letter-spacing:.14em; color:#8bdfb8; margin-bottom:18px }
 #discard { background:#ffbcb4; color:#481914 }

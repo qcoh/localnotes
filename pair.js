@@ -116,8 +116,10 @@ $('connect').onclick = () => {
   $('code').textContent = ''
   $('approve').hidden = true
   $('exchange').hidden = false
+  $('audioMode').hidden = false
+  $('acoustic').hidden = true
   $('checks').textContent = $('network').textContent = ''
-  status('Use the same local network. Show a request on one device and scan it on the other.')
+  status('On the same local network, choose Chirp audio on both devices or exchange text codes.')
   dialog.showModal()
   if (navigator.wakeLock) {
     navigator.wakeLock.request('screen').then(lock => {
@@ -130,7 +132,7 @@ $('connect').onclick = () => {
   function stop() {
     clearTimeout(timer)
     controller.abort()
-    $('approve').hidden = $('exchange').hidden = true
+    $('acoustic').hidden = $('approve').hidden = $('exchange').hidden = true
     $('code').textContent = ''
   }
   function fail(error) {
@@ -148,7 +150,7 @@ $('connect').onclick = () => {
   const session = {
     status, fail, signal,
     async ready(pc, channel, caller) {
-      $('exchange').hidden = true
+      $('acoustic').hidden = $('exchange').hidden = true
       status('Verifying device…')
       try { await authenticate(session, pc, channel, caller, store) }
       catch (error) { fail(error) }

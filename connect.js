@@ -107,88 +107,6 @@ async function negotiate(pc, description, signal, transmit) {
   if (description.type === 'offer') await publish(pc, await pc.createAnswer(), signal, transmit)
 }
 
-const requestChunk = 54
-const replyChunk = 18
-
-function qrFrames(bytes, caller) {
-  const qrChunk = caller ? requestChunk : replyChunk
-  const count = Math.ceil(bytes.length / qrChunk)
-  if (count > 255) throw new Error('Use copy and paste for this connection.')
-  const id = crypto.getRandomValues(new Uint8Array(4))
-  return Array.from({length:count}, (_, index) => {
-    const chunk = bytes.subarray(index * qrChunk, (index + 1) * qrChunk)
-    return String.fromCharCode(78, caller ? 1 : 2, ...id, count, index, ...chunk)
-  })
-}
-
-function collectFrames(caller, progress) {
-  const qrChunk = caller ? replyChunk : requestChunk
-  const chunks = new Map()
-  let session
-  return frame => {
-    if (!frame || frame.length <= 8 || frame.length > qrChunk + 8 || frame[0] !== 78 || frame[1] !== (caller ? 2 : 1)) return
-    const count = frame[6], index = frame[7]
-    if (count > Math.ceil(6144 / qrChunk) || index >= count || (index < count - 1 && frame.length !== qrChunk + 8)) return
-    const id = frame.slice(2, 7).join('.')
-    if (session && session !== id) return
-    session = id
-    if (chunks.has(index)) return
-    chunks.set(index, frame.slice(8))
-    progress(chunks.size, count)
-    if (chunks.size !== count) return
-    const bytes = new Uint8Array((count - 1) * qrChunk + chunks.get(count - 1).length)
-    for (const [part, data] of chunks) bytes.set(data, part * qrChunk)
-    return bytes
-  }
-}
-
-function drawCode(canvas, text, reply = false) {
-  const qr = qrcode(reply ? 2 : 0, 'M')
-  qr.addData(text)
-  qr.make()
-  const size = qr.getModuleCount()
-  canvas.width = canvas.height = (size + 8) * 6
-  const ctx = canvas.getContext('2d')
-  ctx.fillStyle = 'white'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  ctx.fillStyle = 'black'
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      if (qr.isDark(y, x)) ctx.fillRect((x + 4) * 6, (y + 4) * 6, 6, 6)
-    }
-  }
-}
-
-function scanFrame(video, ctx, mode) {
-  const {videoWidth:w, videoHeight:h} = video
-  const side = Math.round(Math.min(w, h) * (mode === 2 ? 0.55 : 1))
-  const width = mode ? side : w, height = mode ? side : h
-  const scale = mode ? Math.min(3, 720 / side) : Math.min(1, 1280 / Math.max(w, h))
-  const canvas = ctx.canvas
-  canvas.width = Math.round(width * scale)
-  canvas.height = Math.round(height * scale)
-  ctx.drawImage(video, (w - width) / 2, (h - height) / 2, width, height, 0, 0, canvas.width, canvas.height)
-  const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
-  if (mode) {
-    const pixels = image.data
-    const histogram = new Uint32Array(256)
-    for (let i = 0; i < pixels.length; i += 4) {
-      const gray = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) >> 2
-      histogram[gray]++
-      pixels[i] = gray
-    }
-    const cutoff = pixels.length / 400
-    let low = 0, high = 255, dark = 0, light = 0
-    while (low < 255 && (dark += histogram[low]) < cutoff) low++
-    while (high > 0 && (light += histogram[high]) < cutoff) high--
-    const gain = 255 / Math.max(12, high - low)
-    for (let i = 0; i < pixels.length; i += 4) {
-      pixels[i] = pixels[i + 1] = pixels[i + 2] = (pixels[i] - low) * gain
-    }
-  }
-  return jsQR(image.data, image.width, image.height, {inversionAttempts:'dontInvert'})
-}
-
 async function connectNearby(session) {
   const {signal, status, fail, ready} = session
   if (!window.isSecureContext) throw new Error('Open Notes over trusted HTTPS or localhost to pair devices.')
@@ -196,7 +114,7 @@ async function connectNearby(session) {
   if (missing.length) throw new Error(`Browser support missing: ${missing.join(', ')}`)
   const pc = new RTCPeerConnection({iceServers:[]})
   signal.addEventListener('abort', () => pc.close(), {once:true})
-  let caller = false, channel, busy = false, deadline
+  let caller = false, channel, busy = false, deadline, audio
   const network = $('network')
   let remote, poll, failing = false, lastChecks = ''
   async function sampleChecks() {
@@ -237,7 +155,7 @@ async function connectNearby(session) {
       if (signal.aborted) return
       stopChecks()
       updateNetwork()
-      stopCamera()
+      audio?.stop()
       clearCodes()
       ready(pc, channel, caller)
     }
@@ -246,71 +164,25 @@ async function connectNearby(session) {
   }
   pc.oniceconnectionstatechange = pc.onconnectionstatechange = updateNetwork
   pc.ondatachannel = event => attach(event.channel)
-  const video = $('camera')
-  const scan = $('scan')
   const outgoing = $('outgoing')
   const call = $('call')
   const receive = $('receive')
-  let scanning, scanTimer, cycle
-  $('qr').onclick = () => {
-    const enlarged = $('pairing').classList.toggle('enlarged')
-    $('qr').setAttribute('aria-pressed', enlarged)
-    $('qr').scrollIntoView({block:'center'})
-  }
-  $('qr').onkeydown = event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      $('qr').click()
-    }
-  }
-  function showFrames(bytes) {
-    const frames = qrFrames(bytes, caller)
-    let index = 0
-    const show = () => {
-      if (outgoing.hidden) return
-      drawCode($('qr'), frames[index], !caller)
-      $('frame').textContent = `QR ${index + 1} of ${frames.length} · Keep the camera still`
-      index = (index + 1) % frames.length
-    }
-    show()
-    if (frames.length > 1) cycle = setInterval(show, caller ? 650 : 1000)
-  }
-  function stopCamera() {
-    scanning = null
-    clearTimeout(scanTimer)
-    video.srcObject?.getTracks().forEach(track => track.stop())
-    video.srcObject = null
-    video.hidden = true
-    scan.textContent = caller ? 'Scan reply' : 'Scan request'
-    outgoing.hidden = !$('outCode').value
-  }
   function clearCodes() {
     $('inCode').value = $('outCode').value = ''
-    clearInterval(cycle)
-    $('pairing').classList.remove('enlarged')
-    $('qr').setAttribute('aria-pressed', 'false')
-    $('frame').textContent = ''
-    $('qr').width = 0
     outgoing.hidden = true
   }
   clearCodes()
-  stopCamera()
   call.hidden = receive.hidden = $('manual').open = false
-  scan.hidden = !navigator.mediaDevices?.getUserMedia
-  signal.addEventListener('abort', () => { stopCamera(); clearCodes() }, {once:true})
+  signal.addEventListener('abort', clearCodes, {once:true})
   async function transmit(description) {
     const bytes = await signalBytes(description)
     signal.throwIfAborted()
+    if (audio) return audio.transmit(bytes, caller)
     const text = 'notes:2:' + base64(bytes)
     if (text.length > 8192) throw new Error('Connection code too large.')
     $('outCode').value = text
     outgoing.hidden = false
-    $('qr').hidden = false
-    status(caller ? 'Scan this request on the other device. Then scan its reply here.' : 'Scan this reply on the first device. Tap the QR code to enlarge it.')
-    try { showFrames(bytes) } catch {
-      $('qr').hidden = true
-      status('QR unavailable. Copy the code to the other device instead.')
-    }
+    status(caller ? 'Copy the request to the other device, then paste its reply here.' : 'Copy this reply to the first device.')
     receive.hidden = !caller
     busy = false
   }
@@ -326,22 +198,25 @@ async function connectNearby(session) {
   async function accept(text) {
     if (busy || signal.aborted) return
     busy = true
-    stopCamera()
     try {
       if (text.length > 8192 || !text.startsWith('notes:2:')) throw new Error()
       remote = await remoteSignal(unbase64(text.slice(8)), caller ? 'answer' : 'offer')
     } catch {
       busy = false
-      status(`Invalid code. Scan or paste a Notes ${caller ? 'reply' : 'request'}.`)
+      status(`Invalid code. Paste a Notes ${caller ? 'reply' : 'request'}.`)
       return
     }
     if (signal.aborted) return
+    await establish()
+  }
+  async function establish() {
     clearCodes()
-    call.hidden = receive.hidden = true
+    $('audioMode').hidden = call.hidden = receive.hidden = true
     status(caller ? 'Connecting over the local network…' : 'Preparing reply…')
     try {
       await negotiate(pc, remote, signal, transmit)
       if (signal.aborted || failing || channel?.readyState === 'open') return
+      if (audio) status('Connecting over the local network…')
       sampleChecks()
       poll = setInterval(sampleChecks, 1000)
       updateNetwork()
@@ -349,50 +224,39 @@ async function connectNearby(session) {
     } catch (error) { fail(error) }
   }
   $('useCode').onclick = () => accept($('inCode').value.trim())
-  scan.onclick = async () => {
-    if (scanning) { stopCamera(); return }
+  $('audioMode').onclick = async () => {
     if (busy) return
-    const attempt = scanning = {}
-    const collect = collectFrames(caller, (seen, count) => status(`Scanned ${seen} of ${count} · Keep still`))
-    status('Center the whole QR code in the preview. Keep the white border visible.')
-    $('pairing').classList.remove('enlarged')
-    $('qr').setAttribute('aria-pressed', 'false')
-    scan.textContent = 'Stop camera'
-    outgoing.hidden = true
-    const canvas = document.createElement('canvas')
-    const ctx = canvas.getContext('2d', {willReadFrequently:true})
-    function cameraFailed() {
-      if (scanning !== attempt) return
-      stopCamera()
-      status('Camera unavailable. Allow camera access or paste a code.')
-      $('manual').open = true
-    }
-    let attemptNumber = 0
-    function readFrame() {
-      if (scanning !== attempt) return
-      try {
-        if (video.readyState >= 2 && video.videoWidth) {
-          const mode = caller ? attemptNumber++ % 3 : 0
-          const result = scanFrame(video, ctx, mode)
-          const bytes = collect(result?.binaryData)
-          if (bytes) return accept('notes:2:' + base64(bytes))
-        }
-        scanTimer = setTimeout(readFrame, 110)
-      } catch { cameraFailed() }
-    }
+    busy = true
+    $('exchange').hidden = true
+    $('acoustic').hidden = false
+    $('sendAudio').disabled = $('profile').disabled = true
+    $('airtime').value = 0
+    $('audioInfo').textContent = ''
+    status('Preparing microphone…')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}})
-      if (scanning !== attempt) { stream.getTracks().forEach(track => track.stop()); return }
-      video.srcObject = stream
-      video.hidden = false
-      await video.play()
-      readFrame()
-    } catch { cameraFailed() }
+      if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) throw new Error('Microphone or audio processing unavailable.')
+      const context = new AudioContext()
+      signal.addEventListener('abort', () => { if (context.state !== 'closed') context.close() }, {once:true})
+      await context.resume()
+      const {openChirp} = await import('./acoustic.js')
+      signal.throwIfAborted()
+      audio = await openChirp(context, session, async bytes => {
+        busy = true
+        if (caller) audio.stop()
+        remote = await remoteSignal(bytes, caller ? 'answer' : 'offer')
+        signal.throwIfAborted()
+        await establish()
+      })
+      signal.throwIfAborted()
+      busy = false
+      $('profile').disabled = false
+    } catch (error) { fail(error) }
   }
-  call.onclick = async () => {
+  $('sendAudio').onclick = call.onclick = async () => {
     if (busy) return
     busy = caller = true
-    stopCamera()
+    audio?.pause()
+    $('audioMode').hidden = true
     call.hidden = receive.hidden = true
     status('Preparing request…')
     try {
